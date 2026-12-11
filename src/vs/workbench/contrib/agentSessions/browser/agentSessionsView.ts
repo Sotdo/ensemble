@@ -19,6 +19,8 @@ import { AgentSessionStore, AGENT_LABELS, IAgentLiveSession, IAgentSession } fro
 const OPEN_SESSION_COMMAND_ID = 'agentSessions.openSession';
 const MOUNT_WORKSPACE_COMMAND_ID = 'agentSessions.mountWorkspaceUri';
 
+const RECENT_SESSION_COUNT = 3;
+
 interface IWorktreeLocation {
 	readonly repoRoot: URI;
 	readonly worktreeRoot: URI;
@@ -137,9 +139,27 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider {
 							title: localize('agentSessions.mountWorktree', "Mount Worktree"),
 							arguments: [worktree.root.toString()],
 						},
-						children: worktree.sessions.map(session => this.toSessionNode(session, live.get(session.id))),
+						children: this.worktreeSessionNodes(worktree, live),
 					})),
 			}));
+	}
+
+	private worktreeSessionNodes(worktree: IWorktreeGroup, live: Map<string, IAgentLiveSession>): ITreeItem[] {
+		// Only the most recent sessions stay visible, the rest fold behind one row like agntree's.
+		// A filter keeps every match visible so a search never hides a hit inside the fold.
+		const visible = this.filter ? worktree.sessions : worktree.sessions.slice(0, RECENT_SESSION_COUNT);
+		const folded = this.filter ? [] : worktree.sessions.slice(RECENT_SESSION_COUNT);
+		const nodes = visible.map(session => this.toSessionNode(session, live.get(session.id)));
+		if (folded.length) {
+			nodes.push({
+				handle: `worktree-older:${worktree.root.toString()}`,
+				label: { label: localize('agentSessions.showMore', "Show more ({0})", folded.length) },
+				collapsibleState: TreeItemCollapsibleState.Collapsed,
+				themeIcon: Codicon.history,
+				children: folded.map(session => this.toSessionNode(session, live.get(session.id))),
+			});
+		}
+		return nodes;
 	}
 
 	private toSessionNode(session: IAgentSession, state: IAgentLiveSession | undefined): ITreeItem {
