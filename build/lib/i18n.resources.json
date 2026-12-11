@@ -199,6 +199,10 @@
 			"project": "vscode-workbench"
 		},
 		{
+			"name": "vs/workbench/contrib/agentSessions",
+			"project": "vscode-workbench"
+		},
+		{
 			"name": "vs/workbench/contrib/aiToolUsage",
 			"project": "vscode-workbench"
 		},
@@ -400,6 +404,10 @@
 		},
 		{
 			"name": "vs/workbench/services/agentHost",
+			"project": "vscode-workbench"
+		},
+		{
+			"name": "vs/workbench/services/agentSessions",
 			"project": "vscode-workbench"
 		},
 		{
