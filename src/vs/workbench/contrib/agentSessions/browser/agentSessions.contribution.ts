@@ -28,7 +28,7 @@ import { ViewPaneContainer } from '../../../browser/parts/views/viewPaneContaine
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { Extensions as ViewContainerExtensions, IViewContainersRegistry, IViewsRegistry, ITreeViewDescriptor, ViewContainerLocation } from '../../../common/views.js';
 import { ClaudeSessionAttention } from '../../../services/agentSessions/browser/claudeSessionAttention.js';
-import { ClaudeSessionStore, IClaudeSession } from '../../../services/agentSessions/browser/claudeSessionStore.js';
+import { AgentSessionStore, IAgentSession } from '../../../services/agentSessions/browser/agentSessionStore.js';
 import { ISessionWorkspaceMountService } from '../../../services/agentSessions/common/agentSessionsWorkspace.js';
 import { ACTIVE_GROUP } from '../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
@@ -158,7 +158,7 @@ class OpenSessionAction extends Action2 {
 		});
 	}
 
-	async run(accessor: ServicesAccessor, session: IClaudeSession): Promise<void> {
+	async run(accessor: ServicesAccessor, session: IAgentSession): Promise<void> {
 		const dependencies = mountDependencies(accessor);
 		const commandService = accessor.get(ICommandService);
 		const extensionService = accessor.get(IExtensionService);
@@ -236,7 +236,7 @@ class AgentSessionsContribution extends Disposable implements IWorkbenchContribu
 	) {
 		super();
 
-		const store = instantiationService.createInstance(ClaudeSessionStore);
+		const store = instantiationService.createInstance(AgentSessionStore);
 		const viewName = localize2('agentSessionsView', "Sessions");
 		const treeView = instantiationService.createInstance(TreeView, VIEW_ID, viewName.value);
 		treeView.showRefreshAction = true;

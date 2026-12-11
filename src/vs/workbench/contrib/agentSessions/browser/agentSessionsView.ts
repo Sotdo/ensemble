@@ -14,7 +14,7 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { TreeView } from '../../../browser/parts/views/treeView.js';
 import { ITreeItem, ITreeViewDataProvider, TreeItemCollapsibleState } from '../../../common/views.js';
-import { ClaudeSessionStore, IClaudeLiveSession, IClaudeSession } from '../../../services/agentSessions/browser/claudeSessionStore.js';
+import { AgentSessionStore, IAgentLiveSession, IAgentSession } from '../../../services/agentSessions/browser/agentSessionStore.js';
 
 const OPEN_SESSION_COMMAND_ID = 'agentSessions.openSession';
 const MOUNT_WORKSPACE_COMMAND_ID = 'agentSessions.mountWorkspaceUri';
@@ -28,10 +28,10 @@ interface IWorktreeLocation {
 interface IWorktreeGroup {
 	readonly root: URI;
 	readonly branch: string | undefined;
-	readonly sessions: IClaudeSession[];
+	readonly sessions: IAgentSession[];
 }
 
-function liveRank(state: IClaudeLiveSession | undefined): number {
+function liveRank(state: IAgentLiveSession | undefined): number {
 	if (state?.waitingFor || state?.status === 'waiting') {
 		return 0;
 	}
@@ -47,7 +47,7 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider {
 
 	constructor(
 		private readonly treeView: TreeView,
-		private readonly store: ClaudeSessionStore,
+		private readonly store: AgentSessionStore,
 		@IFileService private readonly fileService: IFileService,
 		@ILogService private readonly logService: ILogService,
 	) { }
@@ -81,7 +81,7 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider {
 		}
 	}
 
-	private async buildTree(sessions: readonly IClaudeSession[], live: Map<string, IClaudeLiveSession>): Promise<ITreeItem[]> {
+	private async buildTree(sessions: readonly IAgentSession[], live: Map<string, IAgentLiveSession>): Promise<ITreeItem[]> {
 		const locations = new Map<string, Promise<IWorktreeLocation>>();
 		const repos = new Map<string, { root: URI; worktrees: Map<string, IWorktreeGroup> }>();
 
@@ -142,7 +142,7 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider {
 			}));
 	}
 
-	private toSessionNode(session: IClaudeSession, state: IClaudeLiveSession | undefined): ITreeItem {
+	private toSessionNode(session: IAgentSession, state: IAgentLiveSession | undefined): ITreeItem {
 		const icon = this.sessionIcon(state);
 		const tooltip = new MarkdownString();
 		tooltip.appendText(`${basename(session.cwd)}${session.branch ? ` (${session.branch})` : ''}`);
@@ -172,7 +172,7 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider {
 		};
 	}
 
-	private sessionIcon(state: IClaudeLiveSession | undefined): { light: URI; dark: URI } {
+	private sessionIcon(state: IAgentLiveSession | undefined): { light: URI; dark: URI } {
 		const media = (file: string) => FileAccess.asBrowserUri(`vs/workbench/contrib/agentSessions/browser/media/${file}`);
 		if (state?.waitingFor || state?.status === 'waiting') {
 			return { light: media('claude-waiting-light.svg'), dark: media('claude-waiting-dark.svg') };
@@ -187,7 +187,7 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider {
 		return { light: media('claude-closed.svg'), dark: media('claude-closed.svg') };
 	}
 
-	private describeLiveState(state: IClaudeLiveSession | undefined): string | undefined {
+	private describeLiveState(state: IAgentLiveSession | undefined): string | undefined {
 		if (!state) {
 			return undefined;
 		}

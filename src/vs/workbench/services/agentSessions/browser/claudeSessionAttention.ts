@@ -7,7 +7,7 @@ import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { IHostService } from '../../host/browser/host.js';
-import { ClaudeSessionStore } from './claudeSessionStore.js';
+import { AgentSessionStore } from './agentSessionStore.js';
 
 export interface IClaudeLiveSnapshot {
 	readonly name?: string;
@@ -49,7 +49,7 @@ export class ClaudeSessionAttention {
 	private previous: Map<string, IClaudeLiveSnapshot> | undefined;
 
 	constructor(
-		private readonly store: ClaudeSessionStore,
+		private readonly store: AgentSessionStore,
 		@INotificationService private readonly notificationService: INotificationService,
 		@IHostService private readonly hostService: IHostService,
 		@ICommandService private readonly commandService: ICommandService,
