@@ -154,7 +154,8 @@ class OpenSessionAction extends Action2 {
 			const terminal = await terminalService.createTerminal({ cwd: session.cwd, config: { name: session.title }, location: { viewColumn: ACTIVE_GROUP } });
 			// Terminal editor opens are serialized behind earlier restores, so reveal this one explicitly.
 			await terminalService.focusInstance(terminal);
-			await terminal.sendText(RESUME_COMMANDS[session.agent](session.id), true);
+			// Wait for the shell prompt before typing: startup can swallow the newline and drop the command.
+			await terminal.runCommand(RESUME_COMMANDS[session.agent](session.id), true);
 		} catch (error) {
 			notificationService.error(error instanceof Error ? error : String(error));
 		}
