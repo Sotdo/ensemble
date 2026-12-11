@@ -24,6 +24,7 @@
     "onResolveRemoteAuthority:test",
     "onResolveRemoteAuthority:wsl",
     "onCommand:vscode-testresolver.newWindow",
+    "onCommand:vscode-testresolver.connectSsh",
     "onCommand:vscode-testresolver.currentWindow",
     "onCommand:vscode-testresolver.newWindowWithError",
     "onCommand:vscode-testresolver.showLog",
@@ -61,6 +62,11 @@
         "title": "New TestResolver Window",
         "category": "Remote-TestResolver",
         "command": "vscode-testresolver.newWindow"
+      },
+      {
+        "title": "Connect to SSH Host",
+        "category": "Remote-TestResolver",
+        "command": "vscode-testresolver.connectSsh"
       },
       {
         "title": "Connect to TestResolver in Current Window",
@@ -119,6 +125,11 @@
         }
       ],
       "statusBar/remoteIndicator": [
+        {
+          "command": "vscode-testresolver.connectSsh",
+          "when": "!remoteName && !virtualWorkspace",
+          "group": "remote_90_test_1_local@1"
+        },
         {
           "command": "vscode-testresolver.newWindow",
           "when": "!remoteName && !virtualWorkspace",
@@ -182,6 +193,21 @@
           "description": "If set, the test resolver tunnel factory will support mock public ports. Forwarded ports will not actually be public. Requires reload.",
           "type": "boolean",
           "default": false
+        },
+        "testresolver.sshHost": {
+          "description": "SSH host on which the test resolver runs its server, such as `user@host`. Overridden by the TESTRESOLVER_SSH_HOST environment variable. Use the \"Remote-TestResolver: Connect to SSH Host\" command to connect.",
+          "type": "string",
+          "default": ""
+        },
+        "testresolver.sshServerCommand": {
+          "description": "Command that starts the VS Code server on the SSH host. Overridden by the TESTRESOLVER_SSH_SERVER_COMMAND environment variable.",
+          "type": "string",
+          "default": ""
+        },
+        "testresolver.sshTrusted": {
+          "description": "Report workspaces on the SSH host as trusted, so that switching between their folders keeps the workspace trust unchanged and the window stays in place instead of reloading. Only applies while an SSH host is configured.",
+          "type": "boolean",
+          "default": true
         }
       }
     }

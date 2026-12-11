@@ -31,12 +31,21 @@ const agentHostBridgeConnectionTokenEnvironmentVariable = 'VSCODE_AGENT_HOST_BRI
 const wslServerCommandEnvironmentVariable = 'TESTRESOLVER_WSL_SERVER_COMMAND';
 
 /**
- * When `TESTRESOLVER_SSH_HOST` is set, the dev server runs on that ssh host instead of the local
- * machine: `TESTRESOLVER_SSH_SERVER_COMMAND` is the command that starts it there, and its port is
- * forwarded to localhost for the window to connect to.
+ * When an ssh host is configured, the dev server runs on that host instead of the local machine:
+ * its start command is the command that starts it there, and its port is forwarded to localhost
+ * for the window to connect to. The host and the command come from the `testresolver.sshHost`
+ * and `testresolver.sshServerCommand` settings, which these environment variables override.
  */
 const sshHostEnvironmentVariable = 'TESTRESOLVER_SSH_HOST';
 const sshServerCommandEnvironmentVariable = 'TESTRESOLVER_SSH_SERVER_COMMAND';
+
+function getSshHost(): string | undefined {
+	return process.env[sshHostEnvironmentVariable] || getConfiguration<string>('sshHost') || undefined;
+}
+
+function getSshServerCommand(): string | undefined {
+	return process.env[sshServerCommandEnvironmentVariable] || getConfiguration<string>('sshServerCommand') || undefined;
+}
 
 interface ISshServerState {
 	readonly pid: number;
@@ -129,7 +138,7 @@ export function activate(context: vscode.ExtensionContext) {
 		}
 		const connectionToken = String(crypto.randomInt(0xffffffffff));
 		const wslDistribution = authority.startsWith('wsl+') ? authority.substring('wsl+'.length) : undefined;
-		const sshHost = process.env[sshHostEnvironmentVariable];
+		const sshHost = getSshHost();
 		const sshDataDir = '/tmp/vscode-oss-testresolver-server';
 		const sshStateFile = sshHost ? sshServerStateFile(sshHost) : undefined;
 
@@ -267,7 +276,7 @@ export function activate(context: vscode.ExtensionContext) {
 				outputChannel.appendLine(`Launching server in WSL ${wslDistribution}: ${commandArgs.join(' ')}`);
 				extHostProcess = cp.spawn(wsl, ['--distribution', wslDistribution, '--exec', 'sh', '-c', `${process.env[wslServerCommandEnvironmentVariable]} "$@"`, 'sh', ...commandArgs], { env });
 			} else if (sshHost) {
-				const serverCommand = process.env[sshServerCommandEnvironmentVariable];
+				const serverCommand = getSshServerCommand();
 				if (!serverCommand) {
 					processError(`${sshServerCommandEnvironmentVariable} must be set when ${sshHostEnvironmentVariable} is set.`);
 					return;
@@ -481,6 +490,11 @@ export function activate(context: vscode.ExtensionContext) {
 		}, async (progress) => {
 			const rr = await doResolve(authority, progress);
 			rr.tunnelFeatures = getTunnelFeatures();
+			// The user configured this ssh host: trust its workspaces, so that switching between
+			// them keeps the workspace trust unchanged and stays in this window instead of reloading.
+			if (getSshHost() && getConfiguration<boolean>('sshTrusted') !== false) {
+				rr.isTrusted = true;
+			}
 			return rr;
 		});
 	};
@@ -511,6 +525,23 @@ export function activate(context: vscode.ExtensionContext) {
 	}));
 	context.subscriptions.push(vscode.commands.registerCommand('vscode-testresolver.currentWindowManaged', () => {
 		return vscode.commands.executeCommand('vscode.newWindow', { remoteAuthority: 'test+managed', reuseWindow: true });
+	}));
+	context.subscriptions.push(vscode.commands.registerCommand('vscode-testresolver.connectSsh', async () => {
+		if (!getSshHost()) {
+			const host = await vscode.window.showInputBox({ prompt: 'SSH host', placeHolder: 'user@host' });
+			if (!host) {
+				return;
+			}
+			await vscode.workspace.getConfiguration('testresolver').update('sshHost', host, vscode.ConfigurationTarget.Global);
+		}
+		if (!getSshServerCommand()) {
+			const serverCommand = await vscode.window.showInputBox({ prompt: 'Command that starts the VS Code server on the host', placeHolder: 'cd ~/vscode && node out/server-main.js' });
+			if (!serverCommand) {
+				return;
+			}
+			await vscode.workspace.getConfiguration('testresolver').update('sshServerCommand', serverCommand, vscode.ConfigurationTarget.Global);
+		}
+		await vscode.commands.executeCommand('vscode.newWindow', { remoteAuthority: 'test+ssh' });
 	}));
 	context.subscriptions.push(vscode.commands.registerCommand('vscode-testresolver.newWindowWithError', () => {
 		return vscode.commands.executeCommand('vscode.newWindow', { remoteAuthority: 'test+error' });
