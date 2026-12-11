@@ -3,15 +3,16 @@ This is an example Python source file to use as test data.  It's pulled from the
 with minor edits to make it a better test case.
 """
 
-from tree_sitter import Language, Parser
+import os
 import re
-import os, sys
-from dataclasses import dataclass, field
-import codesynthesis.synthesis as synthesis
-import harness.fun_run as fun_run
-from harness.utils import temporary_path_change_to, get_canonical_logger, TreeSitter
-import types
 import subprocess
+import types
+from dataclasses import dataclass, field
+
+from codesynthesis import synthesis
+from harness import fun_run
+from harness.utils import TreeSitter, get_canonical_logger
+from tree_sitter import Parser
 
 logger = get_canonical_logger("FilesWithImport")
 
@@ -387,8 +388,8 @@ class FunctionWithImportsPastedWithComments(FunctionWithImports):
         for imp in self.imports:
             prompt = prompt + \
                      f"# Content of module {imp.as_name}\n# " + \
-                     f"\n# ".join(imp.source_text.split('\n')) + \
-                     f"\n\n"
+                     "\n# ".join(imp.source_text.split('\n')) + \
+                     "\n\n"
         prompt = prompt + super().make_prompt_for_fct()
         truncated_prompt = synthesis.truncate_left(prompt, max_length_in_tokens)
         return truncated_prompt
@@ -403,7 +404,7 @@ class FunctionWithImportsNamespacedInClasses(FunctionWithImports):
             prompt = prompt + \
                      f"class {imp.as_name}:\n{self.STRING_FOR_INDENTATION_LEVEL_INCREASE}" + \
                      f"\n{self.STRING_FOR_INDENTATION_LEVEL_INCREASE}".join(imp.source_text.split('\n')) + \
-                     f"\n\n"
+                     "\n\n"
         prompt = prompt + super().make_prompt_for_fct_without_imports()
         truncated_prompt = synthesis.truncate_left(prompt, max_length_in_tokens)
         return truncated_prompt

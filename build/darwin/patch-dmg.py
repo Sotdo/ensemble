@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-import subprocess
-import shutil
-import tempfile
-import plistlib
 import os
+import plistlib
+import shutil
+import subprocess
+import tempfile
+
 
 def patch_dmg_icon(dmg_path, new_icon_path):
     """Replace the volume icon in an existing DMG."""

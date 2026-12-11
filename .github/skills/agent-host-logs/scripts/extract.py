@@ -5,13 +5,13 @@
 # ---------------------------------------------------------------------------------------------
 
 import argparse
-from pathlib import Path, PurePosixPath, PureWindowsPath
 import shutil
 import stat
 import struct
 import tempfile
 import unicodedata
 import zipfile
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 MAX_ENTRIES = 10_000
 MAX_CENTRAL_DIRECTORY_BYTES = 128 * 1024 * 1024
