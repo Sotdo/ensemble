@@ -8,13 +8,13 @@ import { fromNow } from '../../../../base/common/date.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { FileAccess } from '../../../../base/common/network.js';
 import { basename, dirname, isEqual, joinPath, resolvePath } from '../../../../base/common/resources.js';
-import { URI } from '../../../../base/common/uri.js';
+import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { TreeView } from '../../../browser/parts/views/treeView.js';
 import { ITreeItem, ITreeViewDataProvider, TreeItemCollapsibleState } from '../../../common/views.js';
-import { AgentSessionStore, IAgentLiveSession, IAgentSession } from '../../../services/agentSessions/browser/agentSessionStore.js';
+import { AgentSessionStore, AGENT_LABELS, IAgentLiveSession, IAgentSession } from '../../../services/agentSessions/browser/agentSessionStore.js';
 
 const OPEN_SESSION_COMMAND_ID = 'agentSessions.openSession';
 const MOUNT_WORKSPACE_COMMAND_ID = 'agentSessions.mountWorkspaceUri';
@@ -66,17 +66,17 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider {
 			return element.children ?? [];
 		}
 
-		this.treeView.message = localize('agentSessions.scanning', "Scanning Claude Code sessions...");
+		this.treeView.message = localize('agentSessions.scanning', "Scanning agent sessions...");
 		try {
 			const [sessions, live] = await Promise.all([this.store.scan(), this.store.getLiveSessions()]);
 			const matching = this.filter ? sessions.filter(session => session.title.toLowerCase().includes(this.filter.toLowerCase())) : sessions;
 			this.treeView.message = !sessions.length
-				? localize('agentSessions.empty', "No Claude Code sessions found.")
+				? localize('agentSessions.empty', "No agent sessions found.")
 				: !matching.length ? localize('agentSessions.noMatches', "No sessions match the filter.") : undefined;
 			return await this.buildTree(matching, live);
 		} catch (error) {
 			this.logService.error('[agentSessions] failed to scan sessions', error);
-			this.treeView.message = localize('agentSessions.scanFailed', "Failed to read Claude Code sessions.");
+			this.treeView.message = localize('agentSessions.scanFailed', "Failed to read agent sessions.");
 			return [];
 		}
 	}
@@ -143,16 +143,15 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider {
 	}
 
 	private toSessionNode(session: IAgentSession, state: IAgentLiveSession | undefined): ITreeItem {
-		const icon = this.sessionIcon(state);
 		const tooltip = new MarkdownString();
-		tooltip.appendText(`${basename(session.cwd)}${session.branch ? ` (${session.branch})` : ''}`);
+		tooltip.appendText(`${AGENT_LABELS[session.agent]} · ${basename(session.cwd)}${session.branch ? ` (${session.branch})` : ''}`);
 		if (session.lastAsk) {
 			tooltip.appendMarkdown('\n\n');
 			tooltip.appendText(localize('agentSessions.lastAsk', "You: {0}", session.lastAsk));
 		}
 		if (session.lastReply) {
 			tooltip.appendMarkdown('\n\n');
-			tooltip.appendText(localize('agentSessions.lastReply', "Claude: {0}", session.lastReply));
+			tooltip.appendText(localize('agentSessions.lastReply', "{0}: {1}", AGENT_LABELS[session.agent], session.lastReply));
 		}
 
 		return {
@@ -161,8 +160,8 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider {
 			description: this.describeLiveState(state) ?? fromNow(session.lastUpdated, true),
 			tooltip,
 			collapsibleState: TreeItemCollapsibleState.None,
-			icon: icon.light.toJSON(),
-			iconDark: icon.dark.toJSON(),
+			// the agntree icons are the Claude mark with a status badge; other agents get a neutral icon
+			...(session.agent === 'claude' ? this.claudeIcon(state) : { themeIcon: Codicon.commentDiscussion }),
 			contextValue: 'agentSession',
 			command: {
 				id: OPEN_SESSION_COMMAND_ID,
@@ -172,19 +171,19 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider {
 		};
 	}
 
-	private sessionIcon(state: IAgentLiveSession | undefined): { light: URI; dark: URI } {
-		const media = (file: string) => FileAccess.asBrowserUri(`vs/workbench/contrib/agentSessions/browser/media/${file}`);
+	private claudeIcon(state: IAgentLiveSession | undefined): { icon: UriComponents; iconDark: UriComponents } {
+		const media = (file: string) => FileAccess.asBrowserUri(`vs/workbench/contrib/agentSessions/browser/media/${file}`).toJSON();
 		if (state?.waitingFor || state?.status === 'waiting') {
-			return { light: media('claude-waiting-light.svg'), dark: media('claude-waiting-dark.svg') };
+			return { icon: media('claude-waiting-light.svg'), iconDark: media('claude-waiting-dark.svg') };
 		}
 		if (state?.status === 'busy') {
 			// the working mark pulses via css inside the svg
-			return { light: media('claude-working.svg'), dark: media('claude-working.svg') };
+			return { icon: media('claude-working.svg'), iconDark: media('claude-working.svg') };
 		}
 		if (state) {
-			return { light: media('claude-done-light.svg'), dark: media('claude-done-dark.svg') };
+			return { icon: media('claude-done-light.svg'), iconDark: media('claude-done-dark.svg') };
 		}
-		return { light: media('claude-closed.svg'), dark: media('claude-closed.svg') };
+		return { icon: media('claude-closed.svg'), iconDark: media('claude-closed.svg') };
 	}
 
 	private describeLiveState(state: IAgentLiveSession | undefined): string | undefined {

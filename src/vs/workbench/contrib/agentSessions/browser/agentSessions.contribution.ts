@@ -28,7 +28,7 @@ import { ViewPaneContainer } from '../../../browser/parts/views/viewPaneContaine
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { Extensions as ViewContainerExtensions, IViewContainersRegistry, IViewsRegistry, ITreeViewDescriptor, ViewContainerLocation } from '../../../common/views.js';
 import { ClaudeSessionAttention } from '../../../services/agentSessions/browser/claudeSessionAttention.js';
-import { AgentSessionStore, IAgentSession } from '../../../services/agentSessions/browser/agentSessionStore.js';
+import { AgentSessionStore, AgentKind, IAgentSession } from '../../../services/agentSessions/browser/agentSessionStore.js';
 import { ISessionWorkspaceMountService } from '../../../services/agentSessions/common/agentSessionsWorkspace.js';
 import { ACTIVE_GROUP } from '../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
@@ -43,6 +43,13 @@ const VIEW_ID = 'workbench.view.agentSessions.sessions';
 const CLAUDE_EXTENSION_ID = 'anthropic.claude-code';
 const CLAUDE_UI_COMMAND = 'claude-vscode.editor.open';
 
+/** How each agent resumes one of its sessions in a terminal. */
+const RESUME_COMMANDS: Record<AgentKind, (id: string) => string> = {
+	claude: id => `claude --resume ${id}`,
+	codex: id => `codex resume ${id}`,
+	pi: id => `pi --session ${id}`,
+};
+
 const agentSessionsIcon = registerIcon('agent-sessions-view-icon', Codicon.robot, localize('agentSessionsViewIcon', "View icon of the Agent Sessions view."));
 
 const container = Registry.as<IViewContainersRegistry>(ViewContainerExtensions.ViewContainersRegistry).registerViewContainer({
@@ -55,12 +62,6 @@ const container = Registry.as<IViewContainersRegistry>(ViewContainerExtensions.V
 	order: 5,
 }, ViewContainerLocation.Sidebar);
 
-/**
- * Switches the window to `folder`. Resolves to `true` when the window is reopening on it and
- * the caller's context is gone: a remote window reloads when the new workspace's trust changes,
- * and that reload would reopen the window's own folder, so let the main process reopen the
- * window on the target folder instead of switching in place.
- */
 interface IMountDependencies {
 	readonly mountService: ISessionWorkspaceMountService;
 	readonly commandService: ICommandService;
@@ -78,6 +79,12 @@ function mountDependencies(accessor: ServicesAccessor): IMountDependencies {
 	};
 }
 
+/**
+ * Switches the window to `folder`. Resolves to `true` when the window is reopening on it and
+ * the caller's context is gone: a remote window reloads when the new workspace's trust changes,
+ * and that reload would reopen the window's own folder, so let the main process reopen the
+ * window on the target folder instead of switching in place.
+ */
 async function mountWorkspace(dependencies: IMountDependencies, folder: URI): Promise<boolean> {
 	if (!dependencies.environmentService.remoteAuthority || folder.scheme !== Schemas.vscodeRemote) {
 		await dependencies.mountService.mountWorkspace(folder);
@@ -160,7 +167,6 @@ class OpenSessionAction extends Action2 {
 
 	async run(accessor: ServicesAccessor, session: IAgentSession): Promise<void> {
 		const dependencies = mountDependencies(accessor);
-		const commandService = accessor.get(ICommandService);
 		const extensionService = accessor.get(IExtensionService);
 		const terminalService = accessor.get(ITerminalService);
 		const notificationService = accessor.get(INotificationService);
@@ -177,9 +183,9 @@ class OpenSessionAction extends Action2 {
 
 		// Checking the extension first avoids waiting for `*` activation when its command is not registered.
 		// The panel runs in the first workspace folder, so only use it once that folder is the session's cwd.
-		if (mounted && await extensionService.getExtension(CLAUDE_EXTENSION_ID)) {
+		if (mounted && session.agent === 'claude' && await extensionService.getExtension(CLAUDE_EXTENSION_ID)) {
 			try {
-				await commandService.executeCommand(CLAUDE_UI_COMMAND, session.id, undefined, ViewColumn.Active, undefined, undefined, { programmatic: 'honor-preferred-location' });
+				await dependencies.commandService.executeCommand(CLAUDE_UI_COMMAND, session.id, undefined, ViewColumn.Active, undefined, undefined, { programmatic: 'honor-preferred-location' });
 				return;
 			} catch {
 				// the panel failed to open: resume in a terminal instead
@@ -188,7 +194,7 @@ class OpenSessionAction extends Action2 {
 
 		try {
 			const terminal = await terminalService.createTerminal({ cwd: session.cwd, config: { name: session.title }, location: { viewColumn: ACTIVE_GROUP } });
-			await terminal.sendText(`claude --resume ${session.id}`, true);
+			await terminal.sendText(RESUME_COMMANDS[session.agent](session.id), true);
 		} catch (error) {
 			notificationService.error(error instanceof Error ? error : String(error));
 		}
