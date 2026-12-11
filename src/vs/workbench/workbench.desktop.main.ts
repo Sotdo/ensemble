@@ -44,6 +44,7 @@ import './services/lifecycle/electron-browser/lifecycleService.js';
 import './services/title/electron-browser/titleService.js';
 import './services/host/electron-browser/nativeHostService.js';
 import '../platform/meteredConnection/electron-browser/meteredConnectionService.js';
+import '../platform/agentSessions/electron-browser/agentSessionProbeService.js';
 import './services/request/electron-browser/requestService.js';
 import './services/github/electron-browser/githubService.js';
 import '../platform/customizationMarketplace/electron-browser/customizationMarketplaceService.js';
@@ -115,6 +116,9 @@ registerSingleton(IUserDataInitializationService, new SyncDescriptor(UserDataIni
 
 
 //#region --- workbench contributions
+
+// Agent Sessions
+import './contrib/agentSessions/browser/agentSessions.contribution.js';
 
 // Onboarding
 import './contrib/onboarding/electron-browser/onboardingTryout.contribution.js';

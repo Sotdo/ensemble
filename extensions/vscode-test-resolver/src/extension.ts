@@ -30,6 +30,39 @@ const agentHostBridgeConnectionTokenEnvironmentVariable = 'VSCODE_AGENT_HOST_BRI
  */
 const wslServerCommandEnvironmentVariable = 'TESTRESOLVER_WSL_SERVER_COMMAND';
 
+/**
+ * When `TESTRESOLVER_SSH_HOST` is set, the dev server runs on that ssh host instead of the local
+ * machine: `TESTRESOLVER_SSH_SERVER_COMMAND` is the command that starts it there, and its port is
+ * forwarded to localhost for the window to connect to.
+ */
+const sshHostEnvironmentVariable = 'TESTRESOLVER_SSH_HOST';
+const sshServerCommandEnvironmentVariable = 'TESTRESOLVER_SSH_SERVER_COMMAND';
+
+interface ISshServerState {
+	readonly pid: number;
+	readonly port: number;
+	readonly token: string;
+}
+
+function sshServerStateFile(host: string): string {
+	return path.join(os.tmpdir(), `vscode-test-resolver-${host.replace(/[^\w.-]/g, '_')}.json`);
+}
+
+function readSshServerState(file: string): ISshServerState | undefined {
+	try {
+		return JSON.parse(fs.readFileSync(file).toString());
+	} catch {
+		return undefined;
+	}
+}
+
+/** Runs a command on the ssh host and resolves to its trimmed stdout, or '' when it fails. */
+function sshCapture(host: string, command: string, env: { [x: string]: string | undefined }): Promise<string> {
+	return new Promise(resolve => {
+		cp.execFile('ssh', ['-o', 'BatchMode=yes', host, command], { env }, (error, stdout) => resolve(error ? '' : stdout.trim()));
+	});
+}
+
 function isExpectedSocketCloseError(error: NodeJS.ErrnoException): boolean {
 	return error.code === 'ECONNRESET' || error.code === 'EPIPE' || error.code === 'ECONNABORTED';
 }
@@ -96,9 +129,12 @@ export function activate(context: vscode.ExtensionContext) {
 		}
 		const connectionToken = String(crypto.randomInt(0xffffffffff));
 		const wslDistribution = authority.startsWith('wsl+') ? authority.substring('wsl+'.length) : undefined;
+		const sshHost = process.env[sshHostEnvironmentVariable];
+		const sshDataDir = '/tmp/vscode-oss-testresolver-server';
+		const sshStateFile = sshHost ? sshServerStateFile(sshHost) : undefined;
 
 		// eslint-disable-next-line no-async-promise-executor
-		const serverPromise = new Promise<vscode.ResolvedAuthority>(async (res, rej) => {
+		const serverPromise = new Promise<{ port: number; token: string }>(async (res, rej) => {
 			progress.report({ message: 'Starting Test Resolver' });
 			outputChannel = vscode.window.createOutputChannel('TestResolver');
 
@@ -127,11 +163,20 @@ export function activate(context: vscode.ExtensionContext) {
 						if (match) {
 							isResolved = true;
 							const port = parseInt(match[1], 10);
-							if (wslDistribution) {
+							if (sshHost) {
+								// forward the remote server port to localhost, then resolve against the forwarder
+								forwardPort(port);
+								if (sshStateFile) {
+									// remember the server, so the next reload reuses it instead of restarting it
+									void sshCapture(sshHost, `pgrep -f '/tmp/[v]scode-oss-testresolver-server' | head -1`, env)
+										.then(pid => { if (pid) { fs.writeFileSync(sshStateFile, JSON.stringify({ pid: Number(pid), port, token: connectionToken })); } });
+								}
+								waitForLocalPort(port).then(() => res({ port, token: connectionToken }), rej);
+							} else if (wslDistribution) {
 								// WSL forwards a new Linux listener to the Windows localhost only after a moment.
-								waitForLocalPort(port).then(() => res(new vscode.ResolvedAuthority('127.0.0.1', port, connectionToken)), rej);
+								waitForLocalPort(port).then(() => res({ port, token: connectionToken }), rej);
 							} else {
-								res(new vscode.ResolvedAuthority('127.0.0.1', port, connectionToken)); // success!
+								res({ port, token: connectionToken }); // success!
 							}
 						}
 						lastProgressLine = '';
@@ -161,6 +206,14 @@ export function activate(context: vscode.ExtensionContext) {
 			const { updateUrl, commit, quality, serverDataFolderName, serverApplicationName, dataFolderName } = getProductConfiguration();
 			const commandArgs = ['--host=127.0.0.1', '--port=0', '--disable-telemetry', '--disable-experiments', '--use-host-proxy', '--accept-server-license-terms', '--force-disable-user-env'];
 			const env = getNewEnv();
+			const forwardPort = (port: number) => {
+				if (!sshHost) {
+					return;
+				}
+				const forwardProcess = cp.spawn('ssh', ['-o', 'BatchMode=yes', '-N', '-o', 'ExitOnForwardFailure=yes', '-L', `127.0.0.1:${port}:127.0.0.1:${port}`, sshHost], { env });
+				forwardProcess.stderr?.on('data', (data: Buffer) => outputChannel.appendLine(`[ssh forward] ${data.toString().trim()}`));
+				context.subscriptions.push({ dispose: () => terminateProcess(forwardProcess, context.extensionPath) });
+			};
 			const remoteDataDir = process.env['TESTRESOLVER_DATA_FOLDER'] || path.join(os.homedir(), `${serverDataFolderName || dataFolderName}-testresolver`);
 			const logsDir = process.env['TESTRESOLVER_LOGS_FOLDER'];
 			// The WSL server command sets the Linux data and log directories.
@@ -213,6 +266,34 @@ export function activate(context: vscode.ExtensionContext) {
 				const wsl = path.join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'wsl.exe');
 				outputChannel.appendLine(`Launching server in WSL ${wslDistribution}: ${commandArgs.join(' ')}`);
 				extHostProcess = cp.spawn(wsl, ['--distribution', wslDistribution, '--exec', 'sh', '-c', `${process.env[wslServerCommandEnvironmentVariable]} "$@"`, 'sh', ...commandArgs], { env });
+			} else if (sshHost) {
+				const serverCommand = process.env[sshServerCommandEnvironmentVariable];
+				if (!serverCommand) {
+					processError(`${sshServerCommandEnvironmentVariable} must be set when ${sshHostEnvironmentVariable} is set.`);
+					return;
+				}
+				// restarting the server on every reload makes workspace switches slow: reuse it while it is alive.
+				// shortcut: a server keeps running the build it was started with, pkill it after rebuilding the remote
+				const previous = sshStateFile ? readSshServerState(sshStateFile) : undefined;
+				if (previous && await sshCapture(sshHost, `kill -0 ${previous.pid} 2>/dev/null && grep -q server-main.js /proc/${previous.pid}/cmdline 2>/dev/null && echo alive`, env) === 'alive') {
+					outputChannel.appendLine(`Reusing server on ${sshHost}: pid ${previous.pid}, port ${previous.port}`);
+					forwardPort(previous.port);
+					res({ port: previous.port, token: previous.token });
+					return;
+				}
+				const serverArgs = [...commandArgs];
+				const dataDirIndex = serverArgs.indexOf('--server-data-dir');
+				if (dataDirIndex !== -1) {
+					serverArgs[dataDirIndex + 1] = sshDataDir;
+				}
+				// a reload re-resolves the authority while the previous server may still hold the data dir lock and its port,
+				// so kill it in a separate ssh call: its command line must not match the pattern or pkill kills its own shell
+				// shortcut: one window per host, a second window kills the first window's server
+				await new Promise<void>(resolve => cp.spawn('ssh', ['-o', 'BatchMode=yes', sshHost, `pkill -f '/tmp/[v]scode-oss-testresolver-server' 2>/dev/null; sleep 1`], { env })
+					.on('close', () => resolve()).on('error', () => resolve()));
+				const remoteCommand = `${serverCommand} ${serverArgs.map(arg => `'${arg.replace(/'/g, `'\\''`)}'`).join(' ')}`;
+				outputChannel.appendLine(`Launching server on ${sshHost}: ${remoteCommand}`);
+				extHostProcess = cp.spawn('ssh', ['-o', 'BatchMode=yes', sshHost, remoteCommand], { env });
 			} else if (!commit) { // dev mode
 				const serverCommand = process.platform === 'win32' ? 'code-server.bat' : 'code-server.sh';
 				const vscodePath = path.resolve(path.join(context.extensionPath, '..', '..'));
@@ -292,7 +373,7 @@ export function activate(context: vscode.ExtensionContext) {
 						send: d => remoteSocket.write(d),
 						end: () => remoteSocket.end(),
 					};
-				}, connectionToken));
+				}, serverAddr.token));
 			}
 
 			return new Promise<vscode.ResolvedAuthority>((res, _rej) => {
@@ -381,7 +462,7 @@ export function activate(context: vscode.ExtensionContext) {
 				proxyServer.listen(0, '127.0.0.1', () => {
 					const port = (<net.AddressInfo>proxyServer.address()).port;
 					outputChannel.appendLine(`Going through proxy at port ${port}`);
-					res(new vscode.ResolvedAuthority('127.0.0.1', port, connectionToken));
+					res(new vscode.ResolvedAuthority('127.0.0.1', port, serverAddr.token));
 				});
 				context.subscriptions.push({
 					dispose: () => {

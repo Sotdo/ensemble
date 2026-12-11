@@ -28,6 +28,8 @@ import { Client as MessagePortClient } from '../../base/parts/ipc/electron-main/
 import { Server as NodeIPCServer } from '../../base/parts/ipc/node/ipc.net.js';
 import { IProxyAuthService, ProxyAuthService } from '../../platform/native/electron-main/auth.js';
 import { localize } from '../../nls.js';
+import { AGENT_SESSION_PROBE_CHANNEL } from '../../platform/agentSessions/common/agentSessionProbe.js';
+import { AgentSessionProbeMainService } from '../../platform/agentSessions/electron-main/agentSessionProbeMainService.js';
 import { IBackupMainService } from '../../platform/backup/electron-main/backup.js';
 import { BackupMainService } from '../../platform/backup/electron-main/backupMainService.js';
 import { IConfigurationService } from '../../platform/configuration/common/configuration.js';
@@ -1441,6 +1443,10 @@ export class CodeApplication extends Disposable {
 		// Process
 		const processChannel = ProxyChannel.fromService(new ProcessMainService(this.logService, accessor.get(IDiagnosticsService), accessor.get(IDiagnosticsMainService)), disposables);
 		mainProcessElectronServer.registerChannel('process', processChannel);
+
+		// Agent Sessions
+		const agentSessionProbeChannel = ProxyChannel.fromService(new AgentSessionProbeMainService(), disposables);
+		mainProcessElectronServer.registerChannel(AGENT_SESSION_PROBE_CHANNEL, agentSessionProbeChannel);
 
 		// Encryption
 		const encryptionChannel = ProxyChannel.fromService(accessor.get(IEncryptionMainService), disposables);

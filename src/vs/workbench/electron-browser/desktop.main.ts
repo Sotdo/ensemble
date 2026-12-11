@@ -17,6 +17,8 @@ import { ChatAIDisabledSettingId } from '../../platform/chat/common/chatSettings
 import { AGENT_FIRST_ENABLED_SETTING, supportsAgentsMode } from '../services/agentsMode/common/agentsModeEnablement.js';
 import { AgentsModeService } from '../services/agentsMode/browser/agentsModeService.js';
 import { AGENTS_MODE_WORKSPACE_SCHEME, IAgentsModeService, NullAgentsModeService } from '../services/agentsMode/common/agentsMode.js';
+import { ISessionWorkspaceMountService } from '../services/agentSessions/common/agentSessionsWorkspace.js';
+import { SessionWorkspaceMountService } from '../services/agentSessions/browser/sessionWorkspaceMountService.js';
 import '../services/configuration/electron-browser/agentsModeConfiguration.js';
 import { INativeWorkbenchEnvironmentService, NativeWorkbenchEnvironmentService } from '../services/environment/electron-browser/environmentService.js';
 import { ServiceCollection } from '../../platform/instantiation/common/serviceCollection.js';
@@ -324,6 +326,9 @@ export class DesktopMain extends Disposable {
 				// Agents mode: shows the workspaces of sessions in the window through the workspace service, so it is created with it
 				serviceCollection.set(IAgentsModeService, services.agentsModeService ?? new NullAgentsModeService());
 
+				// Agent Sessions: mounts a session's worktree in place through the same workspace service
+				serviceCollection.set(ISessionWorkspaceMountService, services.sessionWorkspaceMountService);
+
 				return services;
 			}),
 
@@ -423,7 +428,7 @@ export class DesktopMain extends Disposable {
 		uriIdentityService: IUriIdentityService,
 		logService: ILogService,
 		policyService: IPolicyService
-	): Promise<{ configurationService: WorkspaceService; agentsModeService: AgentsModeService | undefined }> {
+	): Promise<{ configurationService: WorkspaceService; agentsModeService: AgentsModeService | undefined; sessionWorkspaceMountService: SessionWorkspaceMountService }> {
 		const configurationCache = new ConfigurationCache([Schemas.file, Schemas.vscodeUserData, AGENTS_MODE_WORKSPACE_SCHEME] /* Cache all non native resources */, environmentService, fileService);
 		const workspaceService = new WorkspaceService({ remoteAuthority: environmentService.remoteAuthority, configurationCache }, environmentService, userDataProfileService, userDataProfilesService, fileService, remoteAgentService, uriIdentityService, logService, policyService);
 
@@ -438,7 +443,10 @@ export class DesktopMain extends Disposable {
 			? this._register(new AgentsModeService(workspaceService, fileService, uriIdentityService, environmentService, logService))
 			: undefined;
 
-		return { configurationService: workspaceService, agentsModeService };
+		// Agent Sessions mounts a session's worktree through the same workspace service
+		const sessionWorkspaceMountService = new SessionWorkspaceMountService(workspaceService);
+
+		return { configurationService: workspaceService, agentsModeService, sessionWorkspaceMountService };
 	}
 
 	private async createStorageService(workspace: IAnyWorkspaceIdentifier, environmentService: INativeWorkbenchEnvironmentService, userDataProfileService: IUserDataProfileService, userDataProfilesService: IUserDataProfilesService, mainProcessService: IMainProcessService): Promise<NativeWorkbenchStorageService> {
