@@ -444,7 +444,7 @@ export class DesktopMain extends Disposable {
 			: undefined;
 
 		// Agent Sessions mounts a session's worktree through the same workspace service
-		const sessionWorkspaceMountService = new SessionWorkspaceMountService(workspaceService);
+		const sessionWorkspaceMountService = new SessionWorkspaceMountService(workspaceService, fileService);
 
 		return { configurationService: workspaceService, agentsModeService, sessionWorkspaceMountService };
 	}
