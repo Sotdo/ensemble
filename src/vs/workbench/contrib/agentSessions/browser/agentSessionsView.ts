@@ -190,6 +190,8 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider {
 				title: localize('agentSessions.openSession', "Open Session"),
 				arguments: [session],
 			},
+			// A single click only selects the session; opening it can move the window to another worktree.
+			commandOnDoubleClick: true,
 		};
 	}
 
