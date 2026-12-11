@@ -139,6 +139,8 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider {
 							title: localize('agentSessions.mountWorktree', "Mount Worktree"),
 							arguments: [worktree.root.toString()],
 						},
+						// A single click stays free for expand/collapse; opening the worktree takes a double click.
+						commandOnDoubleClick: true,
 						children: this.worktreeSessionNodes(worktree, live),
 					})),
 			}));

@@ -791,6 +791,12 @@ export interface ITreeItem {
 
 	command?: TreeCommand;
 
+	/**
+	 * Execute `command` on a double click only; the first click just selects the
+	 * item. Keyboard open still executes it.
+	 */
+	commandOnDoubleClick?: boolean;
+
 	children?: readonly ITreeItem[];
 
 	parent?: ITreeItem;

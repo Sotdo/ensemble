@@ -747,7 +747,8 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 				}
 			},
 			expandOnlyOnTwistieClick: (e: ITreeItem) => {
-				return !!e.command || !!e.checkbox || this.configurationService.getValue<'singleClick' | 'doubleClick'>('workbench.tree.expandMode') === 'doubleClick';
+				// A double-click-only command leaves the first click free, so the item still expands like a plain node.
+				return !e.commandOnDoubleClick && (!!e.command || !!e.checkbox || this.configurationService.getValue<'singleClick' | 'doubleClick'>('workbench.tree.expandMode') === 'doubleClick');
 			},
 			collapseByDefault: (e: ITreeItem): boolean => {
 				return e.collapsibleState !== TreeItemCollapsibleState.Expanded;
@@ -807,7 +808,12 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 				return;
 			}
 			const selection = this.tree!.getSelection();
-			const command = await this.resolveCommand(selection.length === 1 ? selection[0] : undefined);
+			const element = selection.length === 1 ? selection[0] : undefined;
+			// Keyboard opens have no click count, so only a mouse single click is ignored.
+			if (element?.commandOnDoubleClick && DOM.isMouseEvent(e.browserEvent) && e.browserEvent.detail !== 2) {
+				return;
+			}
+			const command = await this.resolveCommand(element);
 
 			if (command && isTreeCommandEnabled(command, this.contextKeyService)) {
 				let args = command.arguments || [];
