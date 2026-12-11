@@ -24,15 +24,15 @@ import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js'
 import { TreeView, TreeViewPane } from '../../../browser/parts/views/treeView.js';
 import { ViewPaneContainer } from '../../../browser/parts/views/viewPaneContainer.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
-import { Extensions as ViewContainerExtensions, IViewContainersRegistry, IViewsRegistry, ITreeViewDescriptor, ViewContainerLocation } from '../../../common/views.js';
+import { Extensions as ViewContainerExtensions, IViewContainersRegistry, IViewsRegistry, ITreeViewDescriptor, TreeViewItemHandleArg, ViewContainerLocation } from '../../../common/views.js';
 import { ClaudeSessionAttention } from '../../../services/agentSessions/browser/claudeSessionAttention.js';
-import { AgentSessionStore, AgentKind, IAgentSession } from '../../../services/agentSessions/browser/agentSessionStore.js';
+import { AGENT_LABELS, AgentSessionStore, AgentKind, IAgentSession } from '../../../services/agentSessions/browser/agentSessionStore.js';
 import { ISessionWorkspaceMountService } from '../../../services/agentSessions/common/agentSessionsWorkspace.js';
 import { ACTIVE_GROUP } from '../../../services/editor/common/editorService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { ITerminalService } from '../../terminal/browser/terminal.js';
-import { AgentSessionsTreeDataProvider } from './agentSessionsView.js';
+import { AgentSessionsTreeDataProvider, WORKTREE_HANDLE_PREFIX } from './agentSessionsView.js';
 
 const CONTAINER_ID = 'workbench.view.agentSessions';
 const VIEW_ID = 'workbench.view.agentSessions.sessions';
@@ -162,6 +162,67 @@ class OpenSessionAction extends Action2 {
 	}
 }
 
+class NewSessionAction extends Action2 {
+
+	constructor() {
+		super({
+			id: 'agentSessions.newSession',
+			title: localize2('agentSessions.newSession', "New Session"),
+			icon: Codicon.commentAdd,
+			f1: false,
+			menu: [
+				{
+					id: MenuId.ViewItemContext,
+					when: ContextKeyExpr.and(ContextKeyExpr.equals('view', VIEW_ID), ContextKeyExpr.equals('viewItem', 'agentSessionWorktree')),
+					group: 'inline',
+				},
+				{
+					id: MenuId.ViewItemContext,
+					when: ContextKeyExpr.and(ContextKeyExpr.equals('view', VIEW_ID), ContextKeyExpr.equals('viewItem', 'agentSessionWorktree')),
+					group: 'navigation',
+				},
+			],
+		});
+	}
+
+	async run(accessor: ServicesAccessor, handle: TreeViewItemHandleArg): Promise<void> {
+		if (handle?.$treeViewId !== VIEW_ID || !handle.$treeItemHandle?.startsWith(WORKTREE_HANDLE_PREFIX)) {
+			return;
+		}
+		const folder = URI.parse(handle.$treeItemHandle.slice(WORKTREE_HANDLE_PREFIX.length));
+
+		const mountService = accessor.get(ISessionWorkspaceMountService);
+		const quickInputService = accessor.get(IQuickInputService);
+		const terminalService = accessor.get(ITerminalService);
+		const notificationService = accessor.get(INotificationService);
+
+		const choice = await quickInputService.pick(
+			(Object.keys(AGENT_LABELS) as AgentKind[]).map(agent => ({ label: AGENT_LABELS[agent], agent })),
+			{ placeHolder: localize('agentSessions.newSessionAgent', "Start a new session with") }
+		);
+		if (!choice) {
+			return;
+		}
+
+		try {
+			await mountService.mountWorkspace(folder);
+		} catch (error) {
+			notificationService.error(error instanceof Error ? error : String(error));
+			return;
+		}
+
+		try {
+			// every AgentKind is also the name of its CLI
+			const terminal = await terminalService.createTerminal({ cwd: folder, config: { name: localize('agentSessions.newSessionTerminal', "New {0} Session", AGENT_LABELS[choice.agent]) }, location: { viewColumn: ACTIVE_GROUP } });
+			await terminalService.focusInstance(terminal);
+			// Wait for the shell prompt before typing: startup can swallow the newline and drop the command.
+			await terminal.runCommand(choice.agent, true);
+		} catch (error) {
+			notificationService.error(error instanceof Error ? error : String(error));
+		}
+	}
+}
+
 let sessionsProvider: AgentSessionsTreeDataProvider | undefined;
 
 class FilterSessionsAction extends Action2 {
@@ -190,6 +251,7 @@ class FilterSessionsAction extends Action2 {
 registerAction2(MountSessionWorkspaceAction);
 registerAction2(MountWorkspaceUriAction);
 registerAction2(OpenSessionAction);
+registerAction2(NewSessionAction);
 registerAction2(FilterSessionsAction);
 
 class AgentSessionsContribution extends Disposable implements IWorkbenchContribution {

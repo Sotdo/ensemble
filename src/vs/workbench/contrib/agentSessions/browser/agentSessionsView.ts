@@ -19,6 +19,8 @@ import { AgentSessionStore, AGENT_LABELS, IAgentLiveSession, IAgentSession } fro
 const OPEN_SESSION_COMMAND_ID = 'agentSessions.openSession';
 const MOUNT_WORKSPACE_COMMAND_ID = 'agentSessions.mountWorkspaceUri';
 
+export const WORKTREE_HANDLE_PREFIX = 'worktree:';
+
 const RECENT_SESSION_COUNT = 3;
 
 interface IWorktreeLocation {
@@ -127,7 +129,7 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider {
 				children: [...repo.worktrees.values()]
 					.sort((a, b) => basename(a.root).localeCompare(basename(b.root)))
 					.map(worktree => ({
-						handle: `worktree:${worktree.root.toString()}`,
+						handle: `${WORKTREE_HANDLE_PREFIX}${worktree.root.toString()}`,
 						label: { label: basename(worktree.root) },
 						description: worktree.branch,
 						tooltip: worktree.root.path,
