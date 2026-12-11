@@ -9,6 +9,9 @@ export const AGENT_SESSION_PROBE_CHANNEL = 'agentSessionProbe';
 
 export const IAgentSessionProbeService = createDecorator<IAgentSessionProbeService>('agentSessionProbeService');
 
+// opencode scopes `session list` to the current project, so read its store directly for every project on the machine
+export const OPENCODE_QUERY = `SELECT id, COALESCE(NULLIF(title, ''), slug) AS title, directory, time_updated FROM session_v2 WHERE parent_id IS NULL ORDER BY time_updated DESC LIMIT 200`;
+
 export interface IAgentSessionProbeService {
 
 	readonly _serviceBrand: undefined;

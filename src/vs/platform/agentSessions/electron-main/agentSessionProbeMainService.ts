@@ -5,14 +5,11 @@
 
 import { execFile } from 'child_process';
 import { homedir } from 'os';
-import { IAgentSessionProbeService, IOpencodeSession, parseOpencodeSessions } from '../common/agentSessionProbe.js';
+import { IAgentSessionProbeService, IOpencodeSession, OPENCODE_QUERY, parseOpencodeSessions } from '../common/agentSessionProbe.js';
 
 const CACHE_TTL_MS = 10_000;
 const TIMEOUT_MS = 3_000;
 const MAX_BUFFER = 2 * 1024 * 1024;
-
-// opencode scopes `session list` to the current project, so read its store directly for every project on the machine
-const OPENCODE_QUERY = `SELECT id, COALESCE(NULLIF(title, ''), slug) AS title, directory, time_updated FROM session_v2 WHERE parent_id IS NULL ORDER BY time_updated DESC LIMIT 200`;
 
 export class AgentSessionProbeMainService implements IAgentSessionProbeService {
 

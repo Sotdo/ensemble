@@ -3,15 +3,17 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { ProxyChannel } from '../../../../base/parts/ipc/common/ipc.js';
 import { basename, joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
-import { IAgentSessionProbeService, parseWaitingSessions } from '../../../../platform/agentSessions/common/agentSessionProbe.js';
+import { AGENT_SESSION_PROBE_CHANNEL, IAgentSessionProbeService, IOpencodeSession, parseWaitingSessions } from '../../../../platform/agentSessions/common/agentSessionProbe.js';
 import { IFileService, IFileStat } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
 import { IPathService } from '../../path/common/pathService.js';
+import { IRemoteAgentService } from '../../remote/common/remoteAgentService.js';
 
 /** External agent CLIs whose sessions this view observes. */
 export type AgentKind = 'claude' | 'codex' | 'pi' | 'opencode';
@@ -394,6 +396,7 @@ export class AgentSessionStore {
 		@IFileService private readonly fileService: IFileService,
 		@ILogService private readonly logService: ILogService,
 		@IAgentSessionProbeService private readonly probeService: IAgentSessionProbeService,
+		@IRemoteAgentService private readonly remoteAgentService: IRemoteAgentService,
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 		@IStorageService private readonly storageService: IStorageService,
 	) {
@@ -440,11 +443,7 @@ export class AgentSessionStore {
 	}
 
 	private async scanOpencode(home: URI): Promise<IAgentSession[]> {
-		// the main process reads the local database, so a remote window must not show these sessions
-		if (this.environmentService.remoteAuthority) {
-			return [];
-		}
-		return (await this.probeService.readOpencodeSessions()).map(entry => ({
+		return (await this.readOpencodeSessions()).map(entry => ({
 			id: entry.id,
 			agent: 'opencode',
 			// opencode has no transcript file here; the id keeps the tree handle unique
@@ -456,6 +455,16 @@ export class AgentSessionStore {
 			lastAsk: undefined,
 			lastReply: undefined,
 		}));
+	}
+
+	/** opencode's database is read where it lives: locally by the main process, in a remote window by the remote agent server. */
+	private readOpencodeSessions(): Promise<readonly IOpencodeSession[]> {
+		const connection = this.remoteAgentService.getConnection();
+		if (!connection) {
+			return this.probeService.readOpencodeSessions();
+		}
+		return connection.withChannel(AGENT_SESSION_PROBE_CHANNEL, channel =>
+			ProxyChannel.toService<IAgentSessionProbeService>(channel).readOpencodeSessions());
 	}
 
 	private async scanAgent(root: URI, home: URI, agent: AgentKind, parse: TranscriptParser): Promise<{ sessions: IAgentSession[]; seen: Set<string> }> {
