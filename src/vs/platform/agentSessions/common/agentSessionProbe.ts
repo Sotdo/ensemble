@@ -20,6 +20,25 @@ export interface IAgentSessionProbeService {
 	 * query does.
 	 */
 	runAgentsJson(): Promise<string>;
+
+	/**
+	 * Top-level opencode sessions read from its SQLite database in the main
+	 * process, newest first. Empty when opencode or its database is missing.
+	 */
+	readOpencodeSessions(): Promise<readonly IOpencodeSession[]>;
+}
+
+export interface IOpencodeSession {
+
+	readonly id: string;
+
+	readonly title: string;
+
+	/** The session's working directory, an absolute path on the window's machine. */
+	readonly cwd: string;
+
+	/** Epoch milliseconds of the session's last update. */
+	readonly updated: number;
 }
 
 export interface IClaudeWaitingSession {
@@ -58,4 +77,30 @@ export function parseWaitingSessions(stdout: string): Map<string, IClaudeWaiting
 		waiting.set(record.sessionId, { id: record.sessionId, waitingFor });
 	}
 	return waiting;
+}
+
+interface IRawOpencodeSession {
+	id?: unknown;
+	title?: unknown;
+	directory?: unknown;
+	time_updated?: unknown;
+}
+
+/** Rows of opencode's `session_v2` table, as read by the main process. */
+export function parseOpencodeSessions(rows: unknown): IOpencodeSession[] {
+	if (!Array.isArray(rows)) {
+		return [];
+	}
+	const sessions: IOpencodeSession[] = [];
+	for (const row of rows as IRawOpencodeSession[]) {
+		if (!row || typeof row !== 'object') {
+			continue;
+		}
+		const { id, title, directory, time_updated } = row;
+		if (typeof id !== 'string' || !id || typeof directory !== 'string' || !directory || typeof time_updated !== 'number') {
+			continue;
+		}
+		sessions.push({ id, title: typeof title === 'string' && title ? title : id, cwd: directory, updated: time_updated });
+	}
+	return sessions;
 }

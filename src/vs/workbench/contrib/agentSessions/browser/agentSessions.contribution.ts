@@ -45,6 +45,7 @@ const RESUME_COMMANDS: Record<AgentKind, (id: string) => string> = {
 	claude: id => `claude --resume ${id}`,
 	codex: id => `codex resume ${id}`,
 	pi: id => `pi --session ${id}`,
+	opencode: id => `opencode --session ${id}`,
 };
 
 const agentSessionsIcon = registerIcon('agent-sessions-view-icon', Codicon.robot, localize('agentSessionsViewIcon', "View icon of the Agent Sessions view."));

@@ -14,12 +14,13 @@ import { IWorkbenchEnvironmentService } from '../../environment/common/environme
 import { IPathService } from '../../path/common/pathService.js';
 
 /** External agent CLIs whose sessions this view observes. */
-export type AgentKind = 'claude' | 'codex' | 'pi';
+export type AgentKind = 'claude' | 'codex' | 'pi' | 'opencode';
 
 export const AGENT_LABELS: Record<AgentKind, string> = {
 	claude: 'Claude',
 	codex: 'Codex',
 	pi: 'Pi',
+	opencode: 'OpenCode',
 };
 
 export interface IAgentSession {
@@ -415,10 +416,11 @@ export class AgentSessionStore {
 		// in a remote window the home is the window's remote home, so the stores and worktrees read the same environment
 		const home = await this.pathService.userHome();
 		this.dirty = false;
-		const [claude, codex, pi] = await Promise.all([
+		const [claude, codex, pi, opencode] = await Promise.all([
 			this.scanAgent(joinPath(home, '.claude', 'projects'), home, 'claude', parseClaudeTranscript),
 			this.scanAgent(joinPath(home, '.codex', 'sessions'), home, 'codex', parseCodexTranscript),
 			this.scanAgent(joinPath(home, '.pi', 'agent', 'sessions'), home, 'pi', parsePiTranscript),
+			this.scanOpencode(home),
 		]);
 
 		// only this window's stores are pruned: the shared cache can also hold another window's home
@@ -432,9 +434,28 @@ export class AgentSessionStore {
 		if (this.dirty) {
 			this.saveCache();
 		}
-		const sessions = [...claude.sessions, ...codex.sessions, ...pi.sessions];
+		const sessions = [...claude.sessions, ...codex.sessions, ...pi.sessions, ...opencode];
 		sessions.sort((a, b) => b.lastUpdated - a.lastUpdated);
 		return sessions;
+	}
+
+	private async scanOpencode(home: URI): Promise<IAgentSession[]> {
+		// the main process reads the local database, so a remote window must not show these sessions
+		if (this.environmentService.remoteAuthority) {
+			return [];
+		}
+		return (await this.probeService.readOpencodeSessions()).map(entry => ({
+			id: entry.id,
+			agent: 'opencode',
+			// opencode has no transcript file here; the id keeps the tree handle unique
+			uri: URI.from({ scheme: 'opencode', path: `/${entry.id}` }),
+			cwd: URI.from({ scheme: home.scheme, authority: home.authority, path: URI.file(entry.cwd).path }),
+			title: entry.title,
+			branch: undefined,
+			lastUpdated: entry.updated,
+			lastAsk: undefined,
+			lastReply: undefined,
+		}));
 	}
 
 	private async scanAgent(root: URI, home: URI, agent: AgentKind, parse: TranscriptParser): Promise<{ sessions: IAgentSession[]; seen: Set<string> }> {
