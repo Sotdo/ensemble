@@ -6,8 +6,7 @@
 import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
-import { Schemas } from '../../../../base/common/network.js';
-import { isEqual, joinPath } from '../../../../base/common/resources.js';
+import { joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
@@ -22,7 +21,6 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
-import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { TreeView, TreeViewPane } from '../../../browser/parts/views/treeView.js';
 import { ViewPaneContainer } from '../../../browser/parts/views/viewPaneContainer.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
@@ -31,7 +29,6 @@ import { ClaudeSessionAttention } from '../../../services/agentSessions/browser/
 import { AgentSessionStore, AgentKind, IAgentSession } from '../../../services/agentSessions/browser/agentSessionStore.js';
 import { ISessionWorkspaceMountService } from '../../../services/agentSessions/common/agentSessionsWorkspace.js';
 import { ACTIVE_GROUP } from '../../../services/editor/common/editorService.js';
-import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { ITerminalService } from '../../terminal/browser/terminal.js';
@@ -62,44 +59,6 @@ const container = Registry.as<IViewContainersRegistry>(ViewContainerExtensions.V
 	order: 5,
 }, ViewContainerLocation.Sidebar);
 
-interface IMountDependencies {
-	readonly mountService: ISessionWorkspaceMountService;
-	readonly commandService: ICommandService;
-	readonly workspaceContextService: IWorkspaceContextService;
-	readonly environmentService: IWorkbenchEnvironmentService;
-}
-
-/** Reads the services `mountWorkspace` needs; call while the accessor is still valid, before any await. */
-function mountDependencies(accessor: ServicesAccessor): IMountDependencies {
-	return {
-		mountService: accessor.get(ISessionWorkspaceMountService),
-		commandService: accessor.get(ICommandService),
-		workspaceContextService: accessor.get(IWorkspaceContextService),
-		environmentService: accessor.get(IWorkbenchEnvironmentService),
-	};
-}
-
-/**
- * Switches the window to `folder`. Resolves to `true` when the window is reopening on it and
- * the caller's context is gone: a remote window reloads when the new workspace's trust changes,
- * and that reload would reopen the window's own folder, so let the main process reopen the
- * window on the target folder instead of switching in place.
- */
-async function mountWorkspace(dependencies: IMountDependencies, folder: URI): Promise<boolean> {
-	if (!dependencies.environmentService.remoteAuthority || folder.scheme !== Schemas.vscodeRemote) {
-		await dependencies.mountService.mountWorkspace(folder);
-		return false;
-	}
-
-	const workspace = dependencies.workspaceContextService.getWorkspace();
-	if (workspace.folders.length === 1 && isEqual(workspace.folders[0].uri, folder)) {
-		return false;
-	}
-
-	await dependencies.commandService.executeCommand('vscode.openFolder', folder, { forceReuseWindow: true, noRecentEntry: true });
-	return true;
-}
-
 class MountSessionWorkspaceAction extends Action2 {
 
 	constructor() {
@@ -111,7 +70,7 @@ class MountSessionWorkspaceAction extends Action2 {
 	}
 
 	async run(accessor: ServicesAccessor): Promise<void> {
-		const dependencies = mountDependencies(accessor);
+		const mountService = accessor.get(ISessionWorkspaceMountService);
 		const fileDialogService = accessor.get(IFileDialogService);
 		const notificationService = accessor.get(INotificationService);
 
@@ -126,7 +85,7 @@ class MountSessionWorkspaceAction extends Action2 {
 		}
 
 		try {
-			await mountWorkspace(dependencies, folders[0]);
+			await mountService.mountWorkspace(folders[0]);
 		} catch (error) {
 			notificationService.error(error instanceof Error ? error : String(error));
 		}
@@ -144,11 +103,11 @@ class MountWorkspaceUriAction extends Action2 {
 	}
 
 	async run(accessor: ServicesAccessor, folder: string): Promise<void> {
-		const dependencies = mountDependencies(accessor);
+		const mountService = accessor.get(ISessionWorkspaceMountService);
 		const notificationService = accessor.get(INotificationService);
 
 		try {
-			await mountWorkspace(dependencies, URI.parse(folder));
+			await mountService.mountWorkspace(URI.parse(folder));
 		} catch (error) {
 			notificationService.error(error instanceof Error ? error : String(error));
 		}
@@ -166,26 +125,24 @@ class OpenSessionAction extends Action2 {
 	}
 
 	async run(accessor: ServicesAccessor, session: IAgentSession): Promise<void> {
-		const dependencies = mountDependencies(accessor);
+		const mountService = accessor.get(ISessionWorkspaceMountService);
+		const commandService = accessor.get(ICommandService);
 		const extensionService = accessor.get(IExtensionService);
 		const terminalService = accessor.get(ITerminalService);
 		const notificationService = accessor.get(INotificationService);
 
-		let mounted = false;
 		try {
-			if (await mountWorkspace(dependencies, session.cwd)) {
-				return; // the window reopens on the session's worktree; click the session again there
-			}
-			mounted = true;
+			await mountService.mountWorkspace(session.cwd);
 		} catch (error) {
 			notificationService.error(error instanceof Error ? error : String(error));
+			return;
 		}
 
 		// Checking the extension first avoids waiting for `*` activation when its command is not registered.
 		// The panel runs in the first workspace folder, so only use it once that folder is the session's cwd.
-		if (mounted && session.agent === 'claude' && await extensionService.getExtension(CLAUDE_EXTENSION_ID)) {
+		if (session.agent === 'claude' && await extensionService.getExtension(CLAUDE_EXTENSION_ID)) {
 			try {
-				await dependencies.commandService.executeCommand(CLAUDE_UI_COMMAND, session.id, undefined, ViewColumn.Active, undefined, undefined, { programmatic: 'honor-preferred-location' });
+				await commandService.executeCommand(CLAUDE_UI_COMMAND, session.id, undefined, ViewColumn.Active, undefined, undefined, { programmatic: 'honor-preferred-location' });
 				return;
 			} catch {
 				// the panel failed to open: resume in a terminal instead
@@ -194,6 +151,8 @@ class OpenSessionAction extends Action2 {
 
 		try {
 			const terminal = await terminalService.createTerminal({ cwd: session.cwd, config: { name: session.title }, location: { viewColumn: ACTIVE_GROUP } });
+			// Terminal editor opens are serialized behind earlier restores, so reveal this one explicitly.
+			await terminalService.focusInstance(terminal);
 			await terminal.sendText(RESUME_COMMANDS[session.agent](session.id), true);
 		} catch (error) {
 			notificationService.error(error instanceof Error ? error : String(error));
