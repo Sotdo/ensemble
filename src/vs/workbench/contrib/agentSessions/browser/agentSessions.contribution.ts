@@ -61,18 +61,35 @@ const container = Registry.as<IViewContainersRegistry>(ViewContainerExtensions.V
  * and that reload would reopen the window's own folder, so let the main process reopen the
  * window on the target folder instead of switching in place.
  */
-async function mountWorkspace(accessor: ServicesAccessor, folder: URI): Promise<boolean> {
-	if (!accessor.get(IWorkbenchEnvironmentService).remoteAuthority || folder.scheme !== Schemas.vscodeRemote) {
-		await accessor.get(ISessionWorkspaceMountService).mountWorkspace(folder);
+interface IMountDependencies {
+	readonly mountService: ISessionWorkspaceMountService;
+	readonly commandService: ICommandService;
+	readonly workspaceContextService: IWorkspaceContextService;
+	readonly environmentService: IWorkbenchEnvironmentService;
+}
+
+/** Reads the services `mountWorkspace` needs; call while the accessor is still valid, before any await. */
+function mountDependencies(accessor: ServicesAccessor): IMountDependencies {
+	return {
+		mountService: accessor.get(ISessionWorkspaceMountService),
+		commandService: accessor.get(ICommandService),
+		workspaceContextService: accessor.get(IWorkspaceContextService),
+		environmentService: accessor.get(IWorkbenchEnvironmentService),
+	};
+}
+
+async function mountWorkspace(dependencies: IMountDependencies, folder: URI): Promise<boolean> {
+	if (!dependencies.environmentService.remoteAuthority || folder.scheme !== Schemas.vscodeRemote) {
+		await dependencies.mountService.mountWorkspace(folder);
 		return false;
 	}
 
-	const workspace = accessor.get(IWorkspaceContextService).getWorkspace();
+	const workspace = dependencies.workspaceContextService.getWorkspace();
 	if (workspace.folders.length === 1 && isEqual(workspace.folders[0].uri, folder)) {
 		return false;
 	}
 
-	await accessor.get(ICommandService).executeCommand('vscode.openFolder', folder, { forceReuseWindow: true, noRecentEntry: true });
+	await dependencies.commandService.executeCommand('vscode.openFolder', folder, { forceReuseWindow: true, noRecentEntry: true });
 	return true;
 }
 
@@ -87,6 +104,7 @@ class MountSessionWorkspaceAction extends Action2 {
 	}
 
 	async run(accessor: ServicesAccessor): Promise<void> {
+		const dependencies = mountDependencies(accessor);
 		const fileDialogService = accessor.get(IFileDialogService);
 		const notificationService = accessor.get(INotificationService);
 
@@ -101,7 +119,7 @@ class MountSessionWorkspaceAction extends Action2 {
 		}
 
 		try {
-			await mountWorkspace(accessor, folders[0]);
+			await mountWorkspace(dependencies, folders[0]);
 		} catch (error) {
 			notificationService.error(error instanceof Error ? error : String(error));
 		}
@@ -119,10 +137,11 @@ class MountWorkspaceUriAction extends Action2 {
 	}
 
 	async run(accessor: ServicesAccessor, folder: string): Promise<void> {
+		const dependencies = mountDependencies(accessor);
 		const notificationService = accessor.get(INotificationService);
 
 		try {
-			await mountWorkspace(accessor, URI.parse(folder));
+			await mountWorkspace(dependencies, URI.parse(folder));
 		} catch (error) {
 			notificationService.error(error instanceof Error ? error : String(error));
 		}
@@ -140,6 +159,7 @@ class OpenSessionAction extends Action2 {
 	}
 
 	async run(accessor: ServicesAccessor, session: IClaudeSession): Promise<void> {
+		const dependencies = mountDependencies(accessor);
 		const commandService = accessor.get(ICommandService);
 		const extensionService = accessor.get(IExtensionService);
 		const terminalService = accessor.get(ITerminalService);
@@ -147,7 +167,7 @@ class OpenSessionAction extends Action2 {
 
 		let mounted = false;
 		try {
-			if (await mountWorkspace(accessor, session.cwd)) {
+			if (await mountWorkspace(dependencies, session.cwd)) {
 				return; // the window reopens on the session's worktree; click the session again there
 			}
 			mounted = true;
