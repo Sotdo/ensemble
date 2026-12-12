@@ -14,7 +14,7 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { TreeView } from '../../../browser/parts/views/treeView.js';
 import { ITreeItem, ITreeViewDataProvider, TreeItemCollapsibleState } from '../../../common/views.js';
-import { AgentSessionStore, AGENT_LABELS, IAgentLiveSession, IAgentSession } from '../../../services/agentSessions/browser/agentSessionStore.js';
+import { AgentKind, AgentSessionStore, AGENT_LABELS, IAgentLiveSession, IAgentSession } from '../../../services/agentSessions/browser/agentSessionStore.js';
 
 const OPEN_SESSION_COMMAND_ID = 'agentSessions.openSession';
 const MOUNT_WORKSPACE_COMMAND_ID = 'agentSessions.mountWorkspaceUri';
@@ -184,8 +184,7 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider {
 			description: this.describeLiveState(state) ?? fromNow(session.lastUpdated, true),
 			tooltip,
 			collapsibleState: TreeItemCollapsibleState.None,
-			// the agntree icons are the Claude mark with a status badge; other agents get a neutral icon
-			...(session.agent === 'claude' ? this.claudeIcon(state) : { themeIcon: Codicon.commentDiscussion }),
+			...this.agentIcon(session.agent, state),
 			contextValue: 'agentSession',
 			command: {
 				id: OPEN_SESSION_COMMAND_ID,
@@ -197,19 +196,22 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider {
 		};
 	}
 
-	private claudeIcon(state: IAgentLiveSession | undefined): { icon: UriComponents; iconDark: UriComponents } {
+	/** The agent's mark, tinted and pulsing by live state; working marks animate via css inside the svg. */
+	private agentIcon(agent: AgentKind, state: IAgentLiveSession | undefined): { icon: UriComponents; iconDark: UriComponents } {
 		const media = (file: string) => FileAccess.asBrowserUri(`vs/workbench/contrib/agentSessions/browser/media/${file}`).toJSON();
-		if (state?.waitingFor || state?.status === 'waiting') {
+		if (state?.status === 'busy') {
+			if (agent === 'claude') {
+				return { icon: media('claude-working.svg'), iconDark: media('claude-working.svg') };
+			}
+			return { icon: media(`${agent}-working-light.svg`), iconDark: media(`${agent}-working-dark.svg`) };
+		}
+		if (agent === 'claude' && (state?.waitingFor || state?.status === 'waiting')) {
 			return { icon: media('claude-waiting-light.svg'), iconDark: media('claude-waiting-dark.svg') };
 		}
-		if (state?.status === 'busy') {
-			// the working mark pulses via css inside the svg
-			return { icon: media('claude-working.svg'), iconDark: media('claude-working.svg') };
-		}
 		if (state) {
-			return { icon: media('claude-done-light.svg'), iconDark: media('claude-done-dark.svg') };
+			return { icon: media(`${agent}-done-light.svg`), iconDark: media(`${agent}-done-dark.svg`) };
 		}
-		return { icon: media('claude-closed.svg'), iconDark: media('claude-closed.svg') };
+		return { icon: media(`${agent}-closed.svg`), iconDark: media(`${agent}-closed.svg`) };
 	}
 
 	private describeLiveState(state: IAgentLiveSession | undefined): string | undefined {
