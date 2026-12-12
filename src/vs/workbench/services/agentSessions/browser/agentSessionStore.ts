@@ -467,6 +467,28 @@ export class AgentSessionStore {
 			ProxyChannel.toService<IAgentSessionProbeService>(channel).readOpencodeSessions());
 	}
 
+	/** Live opencode sessions, keyed by id: the TUI process is running, and its store says whether a turn is. */
+	async getOpencodeLiveSessions(): Promise<Map<string, IAgentLiveSession>> {
+		const [sessions, running] = await Promise.all([this.readOpencodeSessions(), this.readOpencodeProcessSessionIds()]);
+		const runningIds = new Set(running);
+		const live = new Map<string, IAgentLiveSession>();
+		for (const session of sessions) {
+			if (runningIds.has(session.id)) {
+				live.set(session.id, { name: session.title, status: session.busy ? 'busy' : 'idle', waitingFor: undefined });
+			}
+		}
+		return live;
+	}
+
+	private readOpencodeProcessSessionIds(): Promise<readonly string[]> {
+		const connection = this.remoteAgentService.getConnection();
+		if (!connection) {
+			return this.probeService.readOpencodeProcessSessionIds();
+		}
+		return connection.withChannel(AGENT_SESSION_PROBE_CHANNEL, channel =>
+			ProxyChannel.toService<IAgentSessionProbeService>(channel).readOpencodeProcessSessionIds());
+	}
+
 	private async scanAgent(root: URI, home: URI, agent: AgentKind, parse: TranscriptParser): Promise<{ sessions: IAgentSession[]; seen: Set<string> }> {
 		const files = await this.collectJsonl(root, 4);
 		const sessions: IAgentSession[] = [];
@@ -518,12 +540,12 @@ export class AgentSessionStore {
 		const live = new Map<string, IAgentLiveSession>();
 		// shortcut: trusts the CLI's registry sweep for dead pids; a crashed process can linger until swept
 		const sessionsRoot = joinPath(await this.pathService.userHome(), '.claude', 'sessions');
-		let files;
+		let files: IFileStat[];
 		try {
 			files = (await this.fileService.resolve(sessionsRoot)).children?.filter(child => child.isFile && /^\d+\.json$/.test(child.name)) ?? [];
 		} catch (error) {
 			this.logService.trace('[agentSessions] no Claude live session registry', error);
-			return live;
+			files = [];
 		}
 
 		for (const file of files) {
@@ -543,6 +565,10 @@ export class AgentSessionStore {
 				status: typeof entry.status === 'string' ? entry.status : 'idle',
 				waitingFor,
 			});
+		}
+		// opencode has no live registry; a running TUI carries its session id in the process list
+		for (const [id, state] of await this.getOpencodeLiveSessions()) {
+			live.set(id, state);
 		}
 		// the probe runs `claude agents --json` in the local main process, so it only matches a local window
 		if (!this.environmentService.remoteAuthority) {
