@@ -10,7 +10,7 @@ export const AGENT_SESSION_PROBE_CHANNEL = 'agentSessionProbe';
 export const IAgentSessionProbeService = createDecorator<IAgentSessionProbeService>('agentSessionProbeService');
 
 // opencode scopes `session list` to the current project, so read its store directly for every project on the machine
-export const OPENCODE_QUERY = `SELECT id, COALESCE(NULLIF(title, ''), slug) AS title, directory, time_updated FROM session_v2 WHERE parent_id IS NULL ORDER BY time_updated DESC LIMIT 200`;
+export const OPENCODE_QUERY = `SELECT id, COALESCE(NULLIF(title, ''), slug) AS title, directory, time_updated, time_busy, time_idle FROM session_v2 WHERE parent_id IS NULL ORDER BY time_updated DESC LIMIT 200`;
 
 export interface IAgentSessionProbeService {
 
@@ -29,6 +29,12 @@ export interface IAgentSessionProbeService {
 	 * process, newest first. Empty when opencode or its database is missing.
 	 */
 	readOpencodeSessions(): Promise<readonly IOpencodeSession[]>;
+
+	/**
+	 * Session ids of opencode TUIs running on the window's machine, read from
+	 * the process list. Empty where listing processes is unavailable.
+	 */
+	readOpencodeProcessSessionIds(): Promise<readonly string[]>;
 }
 
 export interface IOpencodeSession {
@@ -42,6 +48,9 @@ export interface IOpencodeSession {
 
 	/** Epoch milliseconds of the session's last update. */
 	readonly updated: number;
+
+	/** Whether opencode's last recorded transition started a turn that has not finished. */
+	readonly busy: boolean;
 }
 
 export interface IClaudeWaitingSession {
@@ -87,6 +96,8 @@ interface IRawOpencodeSession {
 	title?: unknown;
 	directory?: unknown;
 	time_updated?: unknown;
+	time_busy?: unknown;
+	time_idle?: unknown;
 }
 
 /** Rows of opencode's `session_v2` table, as read by the main process. */
@@ -99,11 +110,31 @@ export function parseOpencodeSessions(rows: unknown): IOpencodeSession[] {
 		if (!row || typeof row !== 'object') {
 			continue;
 		}
-		const { id, title, directory, time_updated } = row;
+		const { id, title, directory, time_updated, time_busy, time_idle } = row;
 		if (typeof id !== 'string' || !id || typeof directory !== 'string' || !directory || typeof time_updated !== 'number') {
 			continue;
 		}
-		sessions.push({ id, title: typeof title === 'string' && title ? title : id, cwd: directory, updated: time_updated });
+		// shortcut: a turn interrupted before opencode records its idle transition stays busy until the next turn
+		const busy = typeof time_busy === 'number' && (typeof time_idle !== 'number' || time_busy > time_idle);
+		sessions.push({ id, title: typeof title === 'string' && title ? title : id, cwd: directory, updated: time_updated, busy });
 	}
 	return sessions;
+}
+
+/**
+ * Session ids of opencode TUIs found in `ps` output: a TUI is launched as
+ * `opencode --session <id>`, so the id lives in the process command line.
+ */
+export function parseOpencodeProcessSessionIds(processList: string): string[] {
+	const ids = new Set<string>();
+	for (const line of processList.split('\n')) {
+		if (!/(?:^|[\s/])opencode(?:\.exe)?\s/.test(line)) {
+			continue;
+		}
+		const match = /--session[=\s]+(ses_[A-Za-z0-9]+)/.exec(line);
+		if (match) {
+			ids.add(match[1]);
+		}
+	}
+	return [...ids];
 }

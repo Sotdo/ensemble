@@ -5,9 +5,11 @@
 
 import { execFile } from 'child_process';
 import { homedir } from 'os';
-import { IAgentSessionProbeService, IOpencodeSession, OPENCODE_QUERY, parseOpencodeSessions } from '../common/agentSessionProbe.js';
+import { IAgentSessionProbeService, IOpencodeSession, OPENCODE_QUERY, parseOpencodeProcessSessionIds, parseOpencodeSessions } from '../common/agentSessionProbe.js';
 
 const CACHE_TTL_MS = 10_000;
+// the sessions view polls live state, so a read must not outlive the poll interval
+const OPENCODE_CACHE_TTL_MS = 2_000;
 const TIMEOUT_MS = 3_000;
 const MAX_BUFFER = 2 * 1024 * 1024;
 
@@ -42,7 +44,7 @@ export class AgentSessionProbeMainService implements IAgentSessionProbeService {
 	private opencodeInFlight: Promise<IOpencodeSession[]> | undefined;
 
 	async readOpencodeSessions(): Promise<readonly IOpencodeSession[]> {
-		if (this.opencodeCache && Date.now() - this.opencodeCache.at < CACHE_TTL_MS) {
+		if (this.opencodeCache && Date.now() - this.opencodeCache.at < OPENCODE_CACHE_TTL_MS) {
 			return this.opencodeCache.sessions;
 		}
 		this.opencodeInFlight ??= this.readOpencode().then(sessions => {
@@ -52,6 +54,13 @@ export class AgentSessionProbeMainService implements IAgentSessionProbeService {
 			this.opencodeInFlight = undefined;
 		});
 		return this.opencodeInFlight;
+	}
+
+	readOpencodeProcessSessionIds(): Promise<readonly string[]> {
+		return new Promise(resolve => {
+			// shortcut: assumes a POSIX `ps`; Windows reports no live sessions
+			execFile('ps', ['-axww', '-o', 'command='], { timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER }, (error, stdout) => resolve(parseOpencodeProcessSessionIds(String(stdout))));
+		});
 	}
 
 	private readOpencode(): Promise<IOpencodeSession[]> {

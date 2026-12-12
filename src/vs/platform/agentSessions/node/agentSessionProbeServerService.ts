@@ -5,14 +5,15 @@
 
 import { execFile } from 'child_process';
 import { homedir } from 'os';
-import { IAgentSessionProbeService, IOpencodeSession, OPENCODE_QUERY, parseOpencodeSessions } from '../common/agentSessionProbe.js';
+import { IAgentSessionProbeService, IOpencodeSession, OPENCODE_QUERY, parseOpencodeProcessSessionIds, parseOpencodeSessions } from '../common/agentSessionProbe.js';
 
-const CACHE_TTL_MS = 10_000;
+// the sessions view polls live state, so a read must not outlive the poll interval
+const CACHE_TTL_MS = 2_000;
 const TIMEOUT_MS = 3_000;
 const MAX_BUFFER = 2 * 1024 * 1024;
 
 // `sqlite3` prints one JSON array, so the query nests the shared projection
-const OPENCODE_JSON_QUERY = `SELECT json_group_array(json_object('id', id, 'title', title, 'directory', directory, 'time_updated', time_updated)) FROM (${OPENCODE_QUERY})`;
+const OPENCODE_JSON_QUERY = `SELECT json_group_array(json_object('id', id, 'title', title, 'directory', directory, 'time_updated', time_updated, 'time_busy', time_busy, 'time_idle', time_idle)) FROM (${OPENCODE_QUERY})`;
 
 /**
  * Serves agent store reads for remote windows from the remote host. The prebuilt
@@ -57,6 +58,13 @@ export class AgentSessionProbeServerService implements IAgentSessionProbeService
 				}
 				resolve(parseOpencodeSessions(rows));
 			});
+		});
+	}
+
+	readOpencodeProcessSessionIds(): Promise<readonly string[]> {
+		return new Promise(resolve => {
+			// shortcut: assumes a POSIX `ps`; a Windows remote reports no live sessions
+			execFile('ps', ['-axww', '-o', 'command='], { timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER }, (error, stdout) => resolve(parseOpencodeProcessSessionIds(String(stdout))));
 		});
 	}
 }
