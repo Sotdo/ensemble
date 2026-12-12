@@ -301,6 +301,26 @@ class AgentSessionsContribution extends Disposable implements IWorkbenchContribu
 
 		// The registry is rewritten on every turn boundary, so these events also stand in for transcript updates
 		void this.watchLiveSessions(fileService, pathService, () => refresh.schedule());
+
+		// opencode has no registry to watch; poll it so its rows move between working, done and closed
+		let opencodeState = '';
+		const pollOpencode = this._register(new RunOnceScheduler(async () => {
+			try {
+				if (treeView.visible) {
+					const sessions = await store.getOpencodeLiveSessions();
+					const state = [...sessions].map(([id, live]) => `${id}:${live.status}`).sort().join();
+					if (state !== opencodeState) {
+						opencodeState = state;
+						treeView.refresh();
+					}
+				}
+			} catch {
+				// a failed poll (for example while the remote connection comes up) retries on the next tick
+			} finally {
+				pollOpencode.schedule();
+			}
+		}, 2000));
+		pollOpencode.schedule();
 	}
 
 	private async watchLiveSessions(fileService: IFileService, pathService: IPathService, onChange: () => void): Promise<void> {
