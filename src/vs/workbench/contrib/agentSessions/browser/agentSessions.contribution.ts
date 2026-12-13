@@ -32,7 +32,7 @@ import { ACTIVE_GROUP } from '../../../services/editor/common/editorService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { ITerminalService } from '../../terminal/browser/terminal.js';
-import { AgentSessionsTreeDataProvider, WORKTREE_HANDLE_PREFIX } from './agentSessionsView.js';
+import { AgentSessionsTreeDataProvider, PROJECT_HANDLE_PREFIX, WORKTREE_HANDLE_PREFIX } from './agentSessionsView.js';
 
 const CONTAINER_ID = 'workbench.view.agentSessions';
 const VIEW_ID = 'workbench.view.agentSessions.sessions';
@@ -47,6 +47,10 @@ const RESUME_COMMANDS: Record<AgentKind, (id: string) => string> = {
 	pi: id => `pi --session ${id}`,
 	opencode: id => `opencode --session ${id}`,
 };
+
+const PROJECT_VIEW_ITEM_CONTEXT = ContextKeyExpr.and(ContextKeyExpr.equals('view', VIEW_ID), ContextKeyExpr.equals('viewItem', 'agentSessionProject'));
+
+let sessionsProvider: AgentSessionsTreeDataProvider | undefined;
 
 const agentSessionsIcon = registerIcon('agent-sessions-view-icon', Codicon.robot, localize('agentSessionsViewIcon', "View icon of the Agent Sessions view."));
 
@@ -162,6 +166,63 @@ class OpenSessionAction extends Action2 {
 	}
 }
 
+class AddProjectAction extends Action2 {
+
+	constructor() {
+		super({
+			id: 'agentSessions.addProject',
+			title: localize2('agentSessions.addProject', "Add Project"),
+			icon: Codicon.add,
+			f1: true,
+			menu: { id: MenuId.ViewTitle, group: 'navigation', when: ContextKeyExpr.equals('view', VIEW_ID) },
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const fileDialogService = accessor.get(IFileDialogService);
+		const notificationService = accessor.get(INotificationService);
+
+		const folders = await fileDialogService.showOpenDialog({
+			canSelectFiles: false,
+			canSelectFolders: true,
+			canSelectMany: false,
+			title: localize('agentSessions.addProject.title', "Add Project"),
+		});
+		if (!folders?.length || !sessionsProvider) {
+			return;
+		}
+
+		try {
+			await sessionsProvider.addProject(folders[0]);
+		} catch (error) {
+			notificationService.error(error instanceof Error ? error : String(error));
+		}
+	}
+}
+
+class RemoveProjectAction extends Action2 {
+
+	constructor() {
+		super({
+			id: 'agentSessions.removeProject',
+			title: localize2('agentSessions.removeProject', "Remove Project"),
+			icon: Codicon.trash,
+			f1: false,
+			menu: [
+				{ id: MenuId.ViewItemContext, when: PROJECT_VIEW_ITEM_CONTEXT, group: 'inline' },
+				{ id: MenuId.ViewItemContext, when: PROJECT_VIEW_ITEM_CONTEXT, group: 'navigation' },
+			],
+		});
+	}
+
+	run(_accessor: ServicesAccessor, handle: TreeViewItemHandleArg): void {
+		if (handle?.$treeViewId !== VIEW_ID || !handle.$treeItemHandle?.startsWith(PROJECT_HANDLE_PREFIX)) {
+			return;
+		}
+		sessionsProvider?.removeProject(URI.parse(handle.$treeItemHandle.slice(PROJECT_HANDLE_PREFIX.length)));
+	}
+}
+
 class NewSessionAction extends Action2 {
 
 	constructor() {
@@ -223,8 +284,6 @@ class NewSessionAction extends Action2 {
 	}
 }
 
-let sessionsProvider: AgentSessionsTreeDataProvider | undefined;
-
 class FilterSessionsAction extends Action2 {
 
 	constructor() {
@@ -251,6 +310,8 @@ class FilterSessionsAction extends Action2 {
 registerAction2(MountSessionWorkspaceAction);
 registerAction2(MountWorkspaceUriAction);
 registerAction2(OpenSessionAction);
+registerAction2(AddProjectAction);
+registerAction2(RemoveProjectAction);
 registerAction2(NewSessionAction);
 registerAction2(FilterSessionsAction);
 
