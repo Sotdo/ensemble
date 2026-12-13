@@ -39,6 +39,7 @@ interface IWorktreeLocation {
 
 interface IWorktreeGroup {
 	readonly root: URI;
+	readonly repoRoot: URI;
 	readonly branch: string | undefined;
 	readonly sessions: IAgentSession[];
 }
@@ -61,6 +62,11 @@ function liveRank(state: IAgentLiveSession | undefined): number {
 		return 1;
 	}
 	return state ? 2 : 3;
+}
+
+/** The main checkout is the folder holding the repository's common git dir; linked worktrees live elsewhere. */
+function worktreeRank(worktree: IWorktreeGroup): number {
+	return isEqual(worktree.root, worktree.repoRoot) ? 0 : 1;
 }
 
 export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider, ITreeViewDragAndDropController {
@@ -249,7 +255,7 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider, ITr
 			}
 			let worktree = group.worktrees.get(worktreeRoot.toString());
 			if (!worktree) {
-				worktree = { root: worktreeRoot, branch: branch ?? session.branch, sessions: [] };
+				worktree = { root: worktreeRoot, repoRoot, branch: branch ?? session.branch, sessions: [] };
 				group.worktrees.set(worktreeRoot.toString(), worktree);
 			}
 			worktree.sessions.push(session);
@@ -266,7 +272,7 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider, ITr
 		const nodes = visible.map(project => {
 			const group = groups.get(project.root.toString());
 			const worktrees = group
-				? [...group.worktrees.values()].sort((a, b) => basename(a.root).localeCompare(basename(b.root)) || a.root.path.localeCompare(b.root.path))
+				? [...group.worktrees.values()].sort((a, b) => worktreeRank(a) - worktreeRank(b) || basename(a.root).localeCompare(basename(b.root)) || a.root.path.localeCompare(b.root.path))
 				: [];
 			return {
 				handle: `${PROJECT_HANDLE_PREFIX}${project.root.toString()}`,
