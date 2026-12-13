@@ -1,35 +1,37 @@
 # Ensemble
 
+English | [简体中文](README.zh-CN.md)
+
 <p align="center">
   <img alt="Ensemble" src="docs/ensemble-icon.svg" width="112">
 </p>
 
-Ensemble 是一个以 **Agent Sessions** 为核心的 VS Code 分支，基于 [Code - OSS](https://github.com/microsoft/vscode)。它把本机（或远端窗口所在机器）上的 Claude Code、Codex、Pi、OpenCode 会话收进侧边栏，按项目和 git worktree 分组，随时接着用。
+Ensemble is a VS Code fork built around **Agent Sessions**, based on [Code - OSS](https://github.com/microsoft/vscode). It collects Claude Code, Codex, Pi and OpenCode sessions from your machine (or from the machine hosting the remote window) into the sidebar, grouped by project and git worktree, ready to pick up where you left off.
 
-![Agent Sessions 侧边栏](docs/agent-sessions.png)
+![Agent Sessions sidebar](docs/agent-sessions.png)
 
 ## Agent Sessions
 
-- **项目由你决定**：通过视图标题栏的 `+` 添加项目，在项目行上删除；视图只显示这些项目下的会话。
-- **项目配色**：新项目自动分配颜色，优先使用未占用的颜色，并避开相邻项目的颜色；项目文件夹和 worktree 分支图标使用同一颜色。
-- **实时状态**：读取各 agent 自己的会话登记（Claude 的 registry、opencode 的存储与进程等），显示工作中、等待你、已完成、已关闭；视图可见时自动刷新。
-- **继续会话**：双击会话在终端里恢复（Claude 会话优先在 Claude Code 面板打开）；双击 worktree 挂载对应工作区。
-- **折叠旧会话**：每个 worktree 只展开最近三条，其余收进 “Show more”。
+- **You choose the projects**: add projects with `+` in the view title bar and remove them from the project row; the view only shows sessions under those projects.
+- **Project colors**: new projects get a color automatically, preferring unused colors and avoiding the colors of adjacent projects; project folders and worktree branch icons share the same color.
+- **Live status**: reads each agent's own session registry (Claude's registry, opencode's storage and processes, and so on) to show working, waiting for you, done or closed; refreshes automatically while the view is visible.
+- **Resume sessions**: double-click a session to resume it in a terminal (Claude sessions prefer the Claude Code panel); double-click a worktree to open the matching workspace.
+- **Collapse old sessions**: each worktree expands only the three most recent sessions and tucks the rest under "Show more".
 
-## 从源码构建
+## Build from source
 
 ```bash
 pnpm install
 pnpm run gulp vscode
 ```
 
-产物位于 `../VSCode-<platform>-<arch>`。构建方式与上游一致，详见 [How to Contribute](https://github.com/microsoft/vscode/wiki/How-to-Contribute)。
+The output lands in `../VSCode-<platform>-<arch>`. Building works the same as upstream; see [How to Contribute](https://github.com/microsoft/vscode/wiki/How-to-Contribute).
 
-## 致谢
+## Acknowledgments
 
-- 基于 [Code - OSS](https://github.com/microsoft/vscode)，MIT 许可。
-- Agent 状态图标与徽标来自 Agntree（MIT）。
+- Based on [Code - OSS](https://github.com/microsoft/vscode), MIT licensed.
+- Agent status icons and badges come from Agntree (MIT).
 
-## 许可证
+## License
 
 [MIT](LICENSE.txt)
