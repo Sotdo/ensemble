@@ -332,6 +332,7 @@ class AgentSessionsContribution extends Disposable implements IWorkbenchContribu
 		treeView.showRefreshAction = true;
 		const provider = instantiationService.createInstance(AgentSessionsTreeDataProvider, treeView, store);
 		treeView.dataProvider = provider;
+		treeView.dragAndDropController = provider;
 		sessionsProvider = provider;
 
 		const viewDescriptor: ITreeViewDescriptor = {

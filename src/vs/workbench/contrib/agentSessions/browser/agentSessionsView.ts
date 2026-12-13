@@ -3,7 +3,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
+import { VSDataTransfer } from '../../../../base/common/dataTransfer.js';
 import { fromNow } from '../../../../base/common/date.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { FileAccess } from '../../../../base/common/network.js';
@@ -14,7 +16,7 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { TreeView } from '../../../browser/parts/views/treeView.js';
-import { ITreeItem, ITreeViewDataProvider, TreeItemCollapsibleState } from '../../../common/views.js';
+import { ITreeItem, ITreeViewDataProvider, ITreeViewDragAndDropController, TreeItemCollapsibleState } from '../../../common/views.js';
 import { AgentKind, AgentSessionStore, AGENT_LABELS, IAgentLiveSession, IAgentSession } from '../../../services/agentSessions/browser/agentSessionStore.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { nextProjectColor, PROJECT_COLORS } from './agentSessionsProjectColors.js';
@@ -27,6 +29,7 @@ export const WORKTREE_HANDLE_PREFIX = 'worktree:';
 
 const PROJECTS_KEY = 'agentSessions.projects';
 const RECENT_SESSION_COUNT = 3;
+const PROJECT_DRAG_MIME = 'application/vnd.code.tree.agentSessions.projects';
 
 interface IWorktreeLocation {
 	readonly repoRoot: URI;
@@ -60,9 +63,13 @@ function liveRank(state: IAgentLiveSession | undefined): number {
 	return state ? 2 : 3;
 }
 
-export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider {
+export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider, ITreeViewDragAndDropController {
+
+	readonly dragMimeTypes = [PROJECT_DRAG_MIME];
+	readonly dropMimeTypes = [PROJECT_DRAG_MIME];
 
 	private filter = '';
+	// Map insertion order is the display order: new projects go to the bottom and rows can be dragged to reorder.
 	private readonly projects = new Map<string, IProject>();
 
 	constructor(
@@ -96,10 +103,8 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider {
 		}
 
 		const existing = this.visibleProjects(home);
-		const sorted = [...existing, { root, color: 0 }].sort((a, b) => this.compareProjects(a, b));
-		const index = sorted.findIndex(project => project.root.toString() === key);
-		const neighbors = [sorted[index - 1]?.color, sorted[index + 1]?.color].filter((color): color is number => color !== undefined);
-		const color = nextProjectColor(existing.map(project => project.color), neighbors, index);
+		const previous = existing[existing.length - 1];
+		const color = nextProjectColor(existing.map(project => project.color), previous ? [previous.color] : [], existing.length);
 
 		this.projects.set(key, { root, color });
 		this.saveProjects();
@@ -144,12 +149,35 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider {
 
 	private visibleProjects(home: URI): IProject[] {
 		return [...this.projects.values()]
-			.filter(project => project.root.scheme === home.scheme && project.root.authority === home.authority)
-			.sort((a, b) => this.compareProjects(a, b));
+			.filter(project => project.root.scheme === home.scheme && project.root.authority === home.authority);
 	}
 
-	private compareProjects(a: IProject, b: IProject): number {
-		return basename(a.root).localeCompare(basename(b.root)) || a.root.path.localeCompare(b.root.path);
+	async handleDrag(): Promise<VSDataTransfer | undefined> {
+		return undefined; // the tree itself records the dragged item handles
+	}
+
+	async handleDrop(_elements: VSDataTransfer, target: ITreeItem | undefined, _token: CancellationToken, _operationUuid?: string, _sourceTreeId?: string, sourceTreeItemHandles?: string[]): Promise<void> {
+		const sourceHandle = sourceTreeItemHandles?.find(handle => handle.startsWith(PROJECT_HANDLE_PREFIX));
+		if (!sourceHandle || !target?.handle.startsWith(PROJECT_HANDLE_PREFIX)) {
+			return;
+		}
+		const sourceKey = sourceHandle.slice(PROJECT_HANDLE_PREFIX.length);
+		const targetKey = target.handle.slice(PROJECT_HANDLE_PREFIX.length);
+		const entries = [...this.projects.entries()];
+		const sourceIndex = entries.findIndex(([key]) => key === sourceKey);
+		const targetIndex = entries.findIndex(([key]) => key === targetKey);
+		if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) {
+			return;
+		}
+		// Dropping above a row inserts before it, dropping below inserts after it: both land on the original target index.
+		const [entry] = entries.splice(sourceIndex, 1);
+		entries.splice(targetIndex, 0, entry);
+		this.projects.clear();
+		for (const [key, project] of entries) {
+			this.projects.set(key, project);
+		}
+		this.saveProjects();
+		this.treeView.refresh();
 	}
 
 	private findProject(projects: readonly IProject[], repoRoot: URI, cwd: URI): IProject | undefined {
