@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#272D36"/>
+      <stop offset="1" stop-color="#0E1115"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.26" r="0.68">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.11"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F5EEDF" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#F5EEDF" stop-opacity="0.35"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#FFC178"/>
+      <stop offset="1" stop-color="#F08A3E"/>
+    </linearGradient>
+    <linearGradient id="sky" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#8FD0FF"/>
+      <stop offset="1" stop-color="#4E9FE8"/>
+    </linearGradient>
+    <linearGradient id="mint" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#9BE8C0"/>
+      <stop offset="1" stop-color="#4CC78C"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="14" stdDeviation="24" flood-color="#000" flood-opacity="0.38"/>
+    </filter>
+  </defs>
+  <g filter="url(#shadow)">
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  </g>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#glow)"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="3"/>
+  <circle cx="512" cy="512" r="264" fill="none" stroke="url(#ring)" stroke-width="30" stroke-linecap="round" stroke-dasharray="1382 277" transform="rotate(-60 512 512)"/>
+  <circle cx="512" cy="366" r="98" fill="url(#amber)"/>
+  <circle cx="640" cy="592" r="86" fill="url(#sky)"/>
+  <circle cx="386" cy="592" r="76" fill="url(#mint)"/>
+</svg>
