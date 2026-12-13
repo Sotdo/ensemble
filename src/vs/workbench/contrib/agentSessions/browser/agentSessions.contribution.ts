@@ -61,7 +61,7 @@ const container = Registry.as<IViewContainersRegistry>(ViewContainerExtensions.V
 	ctorDescriptor: new SyncDescriptor(ViewPaneContainer, [CONTAINER_ID, { mergeViewWithContainerWhenSingleView: true }]),
 	storageId: CONTAINER_ID,
 	hideIfEmpty: false,
-	order: 5,
+	order: -1,
 }, ViewContainerLocation.Sidebar);
 
 class MountSessionWorkspaceAction extends Action2 {

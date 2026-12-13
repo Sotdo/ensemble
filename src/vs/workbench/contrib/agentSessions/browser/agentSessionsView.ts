@@ -273,7 +273,7 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider, ITr
 				label: { label: basename(project.root) },
 				description: worktrees.length ? undefined : localize('agentSessions.noProjectSessions', "No sessions"),
 				tooltip: project.root.path,
-				collapsibleState: worktrees.length ? TreeItemCollapsibleState.Expanded : TreeItemCollapsibleState.None,
+				collapsibleState: worktrees.length ? TreeItemCollapsibleState.Collapsed : TreeItemCollapsibleState.None,
 				themeIcon: { id: Codicon.folder.id, color: { id: PROJECT_COLORS[project.color] } },
 				contextValue: 'agentSessionProject',
 				children: worktrees.map(worktree => this.worktreeNode(project, worktree, live)),
@@ -285,10 +285,10 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider, ITr
 	private worktreeNode(project: IProject, worktree: IWorktreeGroup, live: Map<string, IAgentLiveSession>): ITreeItem {
 		return {
 			handle: `${WORKTREE_HANDLE_PREFIX}${worktree.root.toString()}`,
-			label: { label: basename(worktree.root) },
-			description: worktree.branch,
+			// The branch names the row; the project row above already names the folder.
+			label: { label: worktree.branch ?? basename(worktree.root) },
 			tooltip: worktree.root.path,
-			collapsibleState: TreeItemCollapsibleState.Expanded,
+			collapsibleState: TreeItemCollapsibleState.Collapsed,
 			themeIcon: { id: Codicon.gitBranch.id, color: { id: PROJECT_COLORS[project.color] } },
 			contextValue: 'agentSessionWorktree',
 			command: {
