@@ -65,8 +65,12 @@ function liveRank(state: IAgentLiveSession | undefined): number {
 }
 
 /** The main checkout is the folder holding the repository's common git dir; linked worktrees live elsewhere. */
+function isMainWorktree(worktree: IWorktreeGroup): boolean {
+	return isEqual(worktree.root, worktree.repoRoot);
+}
+
 function worktreeRank(worktree: IWorktreeGroup): number {
-	return isEqual(worktree.root, worktree.repoRoot) ? 0 : 1;
+	return isMainWorktree(worktree) ? 0 : 1;
 }
 
 export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider, ITreeViewDragAndDropController {
@@ -295,7 +299,7 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider, ITr
 			label: { label: worktree.branch ?? basename(worktree.root) },
 			tooltip: worktree.root.path,
 			collapsibleState: TreeItemCollapsibleState.Collapsed,
-			themeIcon: { id: Codicon.gitBranch.id, color: { id: PROJECT_COLORS[project.color] } },
+			themeIcon: { id: (isMainWorktree(worktree) ? Codicon.home : Codicon.worktree).id, color: { id: PROJECT_COLORS[project.color] } },
 			contextValue: 'agentSessionWorktree',
 			command: {
 				id: MOUNT_WORKSPACE_COMMAND_ID,
