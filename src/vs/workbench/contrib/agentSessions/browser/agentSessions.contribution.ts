@@ -252,15 +252,20 @@ class NewSessionAction extends Action2 {
 		}
 		const folder = URI.parse(handle.$treeItemHandle.slice(WORKTREE_HANDLE_PREFIX.length));
 
+		const commandService = accessor.get(ICommandService);
 		const mountService = accessor.get(ISessionWorkspaceMountService);
+		const extensionService = accessor.get(IExtensionService);
 		const quickInputService = accessor.get(IQuickInputService);
 		const terminalService = accessor.get(ITerminalService);
 		const notificationService = accessor.get(INotificationService);
 
-		const choice = await quickInputService.pick(
-			(Object.keys(AGENT_LABELS) as AgentKind[]).map(agent => ({ label: AGENT_LABELS[agent], agent })),
-			{ placeHolder: localize('agentSessions.newSessionAgent', "Start a new session with") }
-		);
+		const choices: { label: string; agent: AgentKind; ui?: boolean }[] = (Object.keys(AGENT_LABELS) as AgentKind[]).map(agent => ({ label: AGENT_LABELS[agent], agent }));
+		if (await extensionService.getExtension(CLAUDE_EXTENSION_ID)) {
+			choices.unshift({ label: localize('agentSessions.newSessionClaudeUI', "Claude Code (UI)"), agent: 'claude', ui: true });
+		}
+		const choice = await quickInputService.pick(choices, {
+			placeHolder: localize('agentSessions.newSessionAgent', "Start a new session with")
+		});
 		if (!choice) {
 			return;
 		}
@@ -270,6 +275,15 @@ class NewSessionAction extends Action2 {
 		} catch (error) {
 			notificationService.error(error instanceof Error ? error : String(error));
 			return;
+		}
+
+		if (choice.ui) {
+			try {
+				await commandService.executeCommand(CLAUDE_UI_COMMAND, undefined, undefined, undefined, undefined, true, { programmatic: 'honor-preferred-location' });
+				return;
+			} catch {
+				// the panel failed to open: start a terminal session instead
+			}
 		}
 
 		try {
