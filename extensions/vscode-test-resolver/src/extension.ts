@@ -702,6 +702,26 @@ async function waitForLocalPort(port: number): Promise<void> {
 	}
 }
 
+/** Resolves to `preferred` when it is free on localhost, otherwise to a port the OS picks. */
+async function getFreeLocalPort(preferred: number): Promise<number> {
+	const canListen = (port: number): Promise<boolean> => new Promise(resolve => {
+		const server = net.createServer();
+		server.once('error', () => resolve(false));
+		server.listen(port, '127.0.0.1', () => server.close(() => resolve(true)));
+	});
+	if (await canListen(preferred)) {
+		return preferred;
+	}
+	return new Promise<number>((resolve, reject) => {
+		const server = net.createServer();
+		server.once('error', reject);
+		server.listen(0, '127.0.0.1', () => {
+			const port = (<net.AddressInfo>server.address()).port;
+			server.close(() => resolve(port));
+		});
+	});
+}
+
 function getConfiguration<T>(id: string): T | undefined {
 	return vscode.workspace.getConfiguration('testresolver').get<T>(id);
 }
@@ -716,6 +736,12 @@ async function tunnelFactory(tunnelOptions: vscode.TunnelOptions, tunnelCreation
 	outputChannel.appendLine(`Tunnel factory request: Remote ${tunnelOptions.remoteAddress.port} -> local ${tunnelOptions.localAddressPort}`);
 	if (tunnelCreationOptions.elevationRequired) {
 		await vscode.window.showInformationMessage('This is a fake elevation message. A real resolver would show a native elevation prompt.', { modal: true }, 'Ok');
+	}
+
+	const sshHost = getSshHost();
+	if (sshHost) {
+		// The port lives on the ssh host, so it must be forwarded over ssh instead of dialed on this machine.
+		return createSshTunnel(sshHost);
 	}
 
 	return createTunnelService();
@@ -776,6 +802,30 @@ async function tunnelFactory(tunnelOptions: vscode.TunnelOptions, tunnelCreation
 				res(tunnel);
 			});
 		});
+	}
+
+	async function createSshTunnel(host: string): Promise<vscode.Tunnel> {
+		const { host: remoteHost, port: remotePort } = tunnelOptions.remoteAddress;
+		const localPort = await getFreeLocalPort(tunnelOptions.localAddressPort ?? remotePort);
+		const forwardProcess = cp.spawn('ssh', ['-o', 'BatchMode=yes', '-N', '-o', 'ExitOnForwardFailure=yes', '-L', `127.0.0.1:${localPort}:${remoteHost}:${remotePort}`, host], { env: getNewEnv() });
+		let stderr = '';
+		forwardProcess.stderr?.on('data', (data: Buffer) => {
+			stderr += data.toString();
+			outputChannel.appendLine(`[ssh forward] ${data.toString().trim()}`);
+		});
+		const exited = new Promise<never>((_res, rej) => forwardProcess.once('exit', code => {
+			rej(new Error(`ssh forward to ${host} exited with code ${code}${stderr.trim() ? `: ${stderr.trim()}` : ''}`));
+		}));
+		try {
+			await Promise.race([waitForLocalPort(localPort), exited]);
+		} catch (error) {
+			forwardProcess.kill();
+			throw error;
+		}
+		outputChannel.appendLine(`New test resolver tunnel service: Remote ${remotePort} -> local ${localPort}`);
+		const tunnel = newTunnel({ host: '127.0.0.1', port: localPort });
+		tunnel.onDidDispose(() => forwardProcess.kill());
+		return tunnel;
 	}
 }
 
