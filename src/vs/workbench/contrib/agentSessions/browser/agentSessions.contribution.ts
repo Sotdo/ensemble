@@ -3,10 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { RunOnceScheduler } from '../../../../base/common/async.js';
+import { disposableTimeout, RunOnceScheduler } from '../../../../base/common/async.js';
 import { Codicon } from '../../../../base/common/codicons.js';
-import { Disposable } from '../../../../base/common/lifecycle.js';
-import { joinPath } from '../../../../base/common/resources.js';
+import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { isEqual, joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
@@ -21,6 +21,7 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js';
+import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { TreeView, TreeViewPane } from '../../../browser/parts/views/treeView.js';
 import { ViewPaneContainer } from '../../../browser/parts/views/viewPaneContainer.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
@@ -31,6 +32,7 @@ import { ISessionWorkspaceMountService } from '../../../services/agentSessions/c
 import { ACTIVE_GROUP } from '../../../services/editor/common/editorService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
+import { ISCMService, ISCMViewService } from '../../scm/common/scm.js';
 import { ITerminalService } from '../../terminal/browser/terminal.js';
 import { AgentSessionsTreeDataProvider, PROJECT_HANDLE_PREFIX, WORKTREE_HANDLE_PREFIX } from './agentSessionsView.js';
 
@@ -64,6 +66,54 @@ const container = Registry.as<IViewContainersRegistry>(ViewContainerExtensions.V
 	order: -1,
 }, ViewContainerLocation.Sidebar);
 
+/**
+ * Mounts `folder` and makes Source Control follow it: Git keeps repositories open
+ * across in-place folder swaps and the SCM view keeps showing the repository it
+ * showed, so the mounted folder's repository is brought to the front here instead.
+ */
+function createMountWorkspace(accessor: ServicesAccessor): (folder: URI) => Promise<void> {
+	const mountService = accessor.get(ISessionWorkspaceMountService);
+	const scmService = accessor.get(ISCMService);
+	const scmViewService = accessor.get(ISCMViewService);
+	const workspaceContextService = accessor.get(IWorkspaceContextService);
+
+	const follow = (folder: URI): boolean => {
+		if (!workspaceContextService.getWorkspace().folders.some(f => isEqual(f.uri, folder))) {
+			return false;
+		}
+		// The session folder can be inside its repository, not at its root
+		const repository = scmService.repositories.find(r => isEqual(r.provider.rootUri, folder)) ?? scmService.getRepository(folder);
+		if (!repository) {
+			return false;
+		}
+		// focus() ignores hidden repositories, and a repository starts hidden in single selection mode
+		scmViewService.toggleVisibility(repository, true);
+		scmViewService.focus(repository);
+		return true;
+	};
+
+	return async folder => {
+		// A folder that was not open in Git yet gets its repository added asynchronously after the mount
+		const followWhenAdded = new DisposableStore();
+		followWhenAdded.add(scmService.onDidAddRepository(() => {
+			if (follow(folder)) {
+				followWhenAdded.dispose();
+			}
+		}));
+		followWhenAdded.add(disposableTimeout(() => followWhenAdded.dispose(), 10_000));
+
+		try {
+			await mountService.mountWorkspace(folder);
+		} catch (error) {
+			followWhenAdded.dispose();
+			throw error;
+		}
+		if (follow(folder)) {
+			followWhenAdded.dispose();
+		}
+	};
+}
+
 class MountSessionWorkspaceAction extends Action2 {
 
 	constructor() {
@@ -75,7 +125,7 @@ class MountSessionWorkspaceAction extends Action2 {
 	}
 
 	async run(accessor: ServicesAccessor): Promise<void> {
-		const mountService = accessor.get(ISessionWorkspaceMountService);
+		const mountWorkspace = createMountWorkspace(accessor);
 		const fileDialogService = accessor.get(IFileDialogService);
 		const notificationService = accessor.get(INotificationService);
 
@@ -90,7 +140,7 @@ class MountSessionWorkspaceAction extends Action2 {
 		}
 
 		try {
-			await mountService.mountWorkspace(folders[0]);
+			await mountWorkspace(folders[0]);
 		} catch (error) {
 			notificationService.error(error instanceof Error ? error : String(error));
 		}
@@ -108,11 +158,11 @@ class MountWorkspaceUriAction extends Action2 {
 	}
 
 	async run(accessor: ServicesAccessor, folder: string): Promise<void> {
-		const mountService = accessor.get(ISessionWorkspaceMountService);
+		const mountWorkspace = createMountWorkspace(accessor);
 		const notificationService = accessor.get(INotificationService);
 
 		try {
-			await mountService.mountWorkspace(URI.parse(folder));
+			await mountWorkspace(URI.parse(folder));
 		} catch (error) {
 			notificationService.error(error instanceof Error ? error : String(error));
 		}
@@ -130,14 +180,14 @@ class OpenSessionAction extends Action2 {
 	}
 
 	async run(accessor: ServicesAccessor, session: IAgentSession): Promise<void> {
-		const mountService = accessor.get(ISessionWorkspaceMountService);
+		const mountWorkspace = createMountWorkspace(accessor);
 		const commandService = accessor.get(ICommandService);
 		const extensionService = accessor.get(IExtensionService);
 		const terminalService = accessor.get(ITerminalService);
 		const notificationService = accessor.get(INotificationService);
 
 		try {
-			await mountService.mountWorkspace(session.cwd);
+			await mountWorkspace(session.cwd);
 		} catch (error) {
 			notificationService.error(error instanceof Error ? error : String(error));
 			return;
@@ -252,8 +302,8 @@ class NewSessionAction extends Action2 {
 		}
 		const folder = URI.parse(handle.$treeItemHandle.slice(WORKTREE_HANDLE_PREFIX.length));
 
+		const mountWorkspace = createMountWorkspace(accessor);
 		const commandService = accessor.get(ICommandService);
-		const mountService = accessor.get(ISessionWorkspaceMountService);
 		const extensionService = accessor.get(IExtensionService);
 		const quickInputService = accessor.get(IQuickInputService);
 		const terminalService = accessor.get(ITerminalService);
@@ -271,7 +321,7 @@ class NewSessionAction extends Action2 {
 		}
 
 		try {
-			await mountService.mountWorkspace(folder);
+			await mountWorkspace(folder);
 		} catch (error) {
 			notificationService.error(error instanceof Error ? error : String(error));
 			return;

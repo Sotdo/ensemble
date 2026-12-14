@@ -528,9 +528,6 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		}
 
 		try {
-			const possibleRepositoryFolders = added
-				.filter(folder => !this.getOpenRepository(folder.uri));
-
 			const activeRepositoriesList = window.visibleTextEditors
 				.map(editor => this.getRepository(editor.document.uri))
 				.filter(repository => !!repository) as Repository[];
@@ -543,6 +540,12 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 				.filter(r => !(workspace.workspaceFolders || []).some(f => isDescendant(f.uri.fsPath, r!.repository.root))) as OpenRepository[];
 
 			openRepositoriesToDispose.forEach(r => r.dispose());
+
+			// A folder moved into the checkout of a repository disposed above (the worktree of the folder being replaced, for
+			// example) is only left without a repository once that repository is closed, so look for one afterwards
+			const possibleRepositoryFolders = added
+				.filter(folder => !this.getOpenRepository(folder.uri));
+
 			this.logger.trace(`[Model][onDidChangeWorkspaceFolders] Workspace folders: [${possibleRepositoryFolders.map(p => p.uri.fsPath).join(', ')}]`);
 			await Promise.all(possibleRepositoryFolders.map(p => this.openRepository(p.uri.fsPath)));
 		}
