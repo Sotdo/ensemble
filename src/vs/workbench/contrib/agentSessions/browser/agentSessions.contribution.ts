@@ -48,6 +48,7 @@ const RESUME_COMMANDS: Record<AgentKind, (id: string) => string> = {
 	codex: id => `codex resume ${id}`,
 	pi: id => `pi --session ${id}`,
 	opencode: id => `opencode --session ${id}`,
+	agy: id => `agy --conversation ${id}`,
 };
 
 const PROJECT_VIEW_ITEM_CONTEXT = ContextKeyExpr.and(ContextKeyExpr.equals('view', VIEW_ID), ContextKeyExpr.equals('viewItem', 'agentSessionProject'));
@@ -428,25 +429,25 @@ class AgentSessionsContribution extends Disposable implements IWorkbenchContribu
 		// The registry is rewritten on every turn boundary, so these events also stand in for transcript updates
 		void this.watchLiveSessions(fileService, pathService, () => refresh.schedule());
 
-		// opencode has no registry to watch; poll it so its rows move between working, done and closed
-		let opencodeState = '';
-		const pollOpencode = this._register(new RunOnceScheduler(async () => {
+		// opencode and agy have no registry to watch; poll them so their rows move between working, done and closed
+		let polledState = '';
+		const pollLive = this._register(new RunOnceScheduler(async () => {
 			try {
 				if (treeView.visible) {
-					const sessions = await store.getOpencodeLiveSessions();
-					const state = [...sessions].map(([id, live]) => `${id}:${live.status}`).sort().join();
-					if (state !== opencodeState) {
-						opencodeState = state;
+					const [opencode, agy] = await Promise.all([store.getOpencodeLiveSessions(), store.getAgyLiveSessions()]);
+					const state = [...opencode, ...agy].map(([id, live]) => `${id}:${live.status}`).sort().join();
+					if (state !== polledState) {
+						polledState = state;
 						treeView.refresh();
 					}
 				}
 			} catch {
 				// a failed poll (for example while the remote connection comes up) retries on the next tick
 			} finally {
-				pollOpencode.schedule();
+				pollLive.schedule();
 			}
 		}, 2000));
-		pollOpencode.schedule();
+		pollLive.schedule();
 	}
 
 	private async watchLiveSessions(fileService: IFileService, pathService: IPathService, onChange: () => void): Promise<void> {

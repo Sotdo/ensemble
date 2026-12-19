@@ -7,7 +7,7 @@ import { ProxyChannel } from '../../../../base/parts/ipc/common/ipc.js';
 import { basename, joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
-import { AGENT_SESSION_PROBE_CHANNEL, IAgentSessionProbeService, IOpencodeSession, parseWaitingSessions } from '../../../../platform/agentSessions/common/agentSessionProbe.js';
+import { AGENT_SESSION_PROBE_CHANNEL, IAgySession, IAgentSessionProbeService, IOpencodeSession, parseWaitingSessions } from '../../../../platform/agentSessions/common/agentSessionProbe.js';
 import { IFileService, IFileStat } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
@@ -16,13 +16,14 @@ import { IPathService } from '../../path/common/pathService.js';
 import { IRemoteAgentService } from '../../remote/common/remoteAgentService.js';
 
 /** External agent CLIs whose sessions this view observes. */
-export type AgentKind = 'claude' | 'codex' | 'pi' | 'opencode';
+export type AgentKind = 'claude' | 'codex' | 'pi' | 'opencode' | 'agy';
 
 export const AGENT_LABELS: Record<AgentKind, string> = {
 	claude: 'Claude',
 	codex: 'Codex',
 	pi: 'Pi',
 	opencode: 'OpenCode',
+	agy: 'Antigravity',
 };
 
 export interface IAgentSession {
@@ -419,11 +420,12 @@ export class AgentSessionStore {
 		// in a remote window the home is the window's remote home, so the stores and worktrees read the same environment
 		const home = await this.pathService.userHome();
 		this.dirty = false;
-		const [claude, codex, pi, opencode] = await Promise.all([
+		const [claude, codex, pi, opencode, agy] = await Promise.all([
 			this.scanAgent(joinPath(home, '.claude', 'projects'), home, 'claude', parseClaudeTranscript),
 			this.scanAgent(joinPath(home, '.codex', 'sessions'), home, 'codex', parseCodexTranscript),
 			this.scanAgent(joinPath(home, '.pi', 'agent', 'sessions'), home, 'pi', parsePiTranscript),
 			this.scanOpencode(home),
+			this.scanAgy(home),
 		]);
 
 		// only this window's stores are pruned: the shared cache can also hold another window's home
@@ -437,9 +439,56 @@ export class AgentSessionStore {
 		if (this.dirty) {
 			this.saveCache();
 		}
-		const sessions = [...claude.sessions, ...codex.sessions, ...pi.sessions, ...opencode];
+		const sessions = [...claude.sessions, ...codex.sessions, ...pi.sessions, ...opencode, ...agy];
 		sessions.sort((a, b) => b.lastUpdated - a.lastUpdated);
 		return sessions;
+	}
+
+	private async scanAgy(home: URI): Promise<IAgentSession[]> {
+		return (await this.readAgySessions()).map(entry => ({
+			id: entry.id,
+			agent: 'agy',
+			// agy indexes conversations in SQLite; the id keeps the tree handle unique
+			uri: URI.from({ scheme: 'agy', path: `/${entry.id}` }),
+			cwd: URI.from({ scheme: home.scheme, authority: home.authority, path: URI.file(entry.cwd).path }),
+			title: entry.title,
+			branch: undefined,
+			lastUpdated: entry.updated,
+			lastAsk: entry.preview,
+			lastReply: undefined,
+		}));
+	}
+
+	/** agy's database is read where it lives: locally by the main process, in a remote window by the remote agent server. */
+	private readAgySessions(): Promise<readonly IAgySession[]> {
+		const connection = this.remoteAgentService.getConnection();
+		if (!connection) {
+			return this.probeService.readAgySessions();
+		}
+		return connection.withChannel(AGENT_SESSION_PROBE_CHANNEL, channel =>
+			ProxyChannel.toService<IAgentSessionProbeService>(channel).readAgySessions());
+	}
+
+	/** Live Antigravity sessions, keyed by id: open via process/presence lock or marked busy in SQLite. */
+	async getAgyLiveSessions(): Promise<Map<string, IAgentLiveSession>> {
+		const [sessions, running] = await Promise.all([this.readAgySessions(), this.readAgyLiveSessionIds()]);
+		const runningIds = new Set(running);
+		const live = new Map<string, IAgentLiveSession>();
+		for (const session of sessions) {
+			if (runningIds.has(session.id) || session.busy) {
+				live.set(session.id, { name: session.title, status: session.busy ? 'busy' : 'idle', waitingFor: undefined });
+			}
+		}
+		return live;
+	}
+
+	private readAgyLiveSessionIds(): Promise<readonly string[]> {
+		const connection = this.remoteAgentService.getConnection();
+		if (!connection) {
+			return this.probeService.readAgyLiveSessionIds();
+		}
+		return connection.withChannel(AGENT_SESSION_PROBE_CHANNEL, channel =>
+			ProxyChannel.toService<IAgentSessionProbeService>(channel).readAgyLiveSessionIds());
 	}
 
 	private async scanOpencode(home: URI): Promise<IAgentSession[]> {
@@ -566,8 +615,12 @@ export class AgentSessionStore {
 				waitingFor,
 			});
 		}
-		// opencode has no live registry; a running TUI carries its session id in the process list
-		for (const [id, state] of await this.getOpencodeLiveSessions()) {
+		// opencode and agy have no Claude-style registry; probe their stores and live processes
+		const [opencodeLive, agyLive] = await Promise.all([this.getOpencodeLiveSessions(), this.getAgyLiveSessions()]);
+		for (const [id, state] of opencodeLive) {
+			live.set(id, state);
+		}
+		for (const [id, state] of agyLive) {
 			live.set(id, state);
 		}
 		// the probe runs `claude agents --json` in the local main process, so it only matches a local window

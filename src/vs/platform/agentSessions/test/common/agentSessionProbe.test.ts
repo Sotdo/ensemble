@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { parseOpencodeProcessSessionIds, parseOpencodeSessions, parseWaitingSessions } from '../../common/agentSessionProbe.js';
+import { parseAgyPresenceLockOutput, parseAgyProcessSessionIds, parseAgySessions, parseOpencodeProcessSessionIds, parseOpencodeSessions, parseWaitingSessions } from '../../common/agentSessionProbe.js';
 
 suite('AgentSessionProbe', () => {
 
@@ -57,5 +57,129 @@ suite('AgentSessionProbe', () => {
 			'/bin/zsh -i',
 		].join('\n');
 		assert.deepStrictEqual(parseOpencodeProcessSessionIds(processList), ['ses_d9a645fa9ffeBjn6z6Nu6fUUVl', 'ses_other']);
+	});
+
+	test('keeps usable agy rows and drops placeholders and malformed ones', () => {
+		const rows = [
+			{
+				conversation_id: 'conv-titled',
+				title: '  Fix   bug \n',
+				preview: 'First prompt text',
+				workspace_uris: JSON.stringify(['file:///Users/dev/my%20repo']),
+				last_modified_time: '2026-11-25 07:52:31.413851+00:00',
+				status: 'CASCADE_RUN_STATUS_IDLE',
+				not_fully_idle: 0,
+			},
+			{
+				conversation_id: 'conv-preview',
+				title: '',
+				preview: 'Use preview as title',
+				workspace_uris: JSON.stringify(['file:///', 'file:///repo/busy']),
+				last_modified_time: '2026-11-26 01:02:03+00:00',
+				status: 'CASCADE_RUN_STATUS_RUNNING',
+				not_fully_idle: 0,
+			},
+			{
+				conversation_id: 'conv-not-idle',
+				title: '',
+				preview: '',
+				workspace_uris: JSON.stringify(['file:///repo/idle']),
+				last_modified_time: 1700000000000,
+				status: 'CASCADE_RUN_STATUS_IDLE',
+				not_fully_idle: 1,
+			},
+			{
+				conversation_id: 'conv-root-only',
+				title: 'Placeholder',
+				preview: 'Placeholder',
+				workspace_uris: JSON.stringify(['file:///']),
+				last_modified_time: '2026-11-25 07:52:31+00:00',
+			},
+			{
+				conversation_id: 'conv-bad-uris',
+				title: 'Bad URIs',
+				preview: '',
+				workspace_uris: 'not json',
+				last_modified_time: '2026-11-25 07:52:31+00:00',
+			},
+			{
+				conversation_id: 'conv-zero-time',
+				title: 'Zero time',
+				preview: '',
+				workspace_uris: JSON.stringify(['file:///repo/zero']),
+				last_modified_time: '0001-01-01 00:00:00+00:00',
+			},
+			{
+				conversation_id: '',
+				title: 'No id',
+				workspace_uris: JSON.stringify(['file:///repo/noid']),
+				last_modified_time: '2026-11-25 07:52:31+00:00',
+			},
+			null,
+		];
+		assert.deepStrictEqual(parseAgySessions(rows), [
+			{
+				id: 'conv-titled',
+				title: 'Fix bug',
+				preview: 'First prompt text',
+				cwd: '/Users/dev/my repo',
+				updated: Date.parse('2026-11-25T07:52:31.413851+00:00'),
+				busy: false,
+			},
+			{
+				id: 'conv-preview',
+				title: 'Use preview as title',
+				preview: 'Use preview as title',
+				cwd: '/repo/busy',
+				updated: Date.parse('2026-11-26T01:02:03+00:00'),
+				busy: true,
+			},
+			{
+				id: 'conv-not-idle',
+				title: 'conv-not-idle',
+				preview: undefined,
+				cwd: '/repo/idle',
+				updated: 1700000000000,
+				busy: true,
+			},
+		]);
+		assert.deepStrictEqual(parseAgySessions('not rows'), []);
+	});
+
+	test('finds resumed agy processes in the process list', () => {
+		const processList = [
+			'agy --conversation 50447ad1-d4f2-4656-a9d4-5f20759a31ab',
+			'/Users/x/.gemini/bin/agy --resume=conv_two --model pro',
+			'agy -r conv-three',
+			'agy --conversation 50447ad1-d4f2-4656-a9d4-5f20759a31ab',
+			'agy --hub --hub-port=64235 --app_data_dir=antigravity',
+			'grep agy --resume ignored-grep',
+			'myagy --resume ignored-prefix',
+			'/bin/zsh -i',
+		].join('\n');
+		assert.deepStrictEqual(parseAgyProcessSessionIds(processList), [
+			'50447ad1-d4f2-4656-a9d4-5f20759a31ab',
+			'conv_two',
+			'conv-three',
+		]);
+	});
+
+	test('extracts open agy presence lock session ids from lsof output', () => {
+		const lsofOutput = [
+			'p99611',
+			'f16',
+			'n/Users/x/.gemini/antigravity-cli/presence/50447ad1-d4f2-4656-a9d4-5f20759a31ab.lock',
+			'f44',
+			'n/Users/x/.gemini/antigravity-cli/presence',
+			'p72466',
+			'f12',
+			'n/Users/x/.gemini/antigravity/presence/de77a1f7-99ee-46a5-9565-207e8bcb77e0.lock',
+			'f13',
+			'n/Users/x/.gemini/antigravity/presence/50447ad1-d4f2-4656-a9d4-5f20759a31ab.lock',
+		].join('\n');
+		assert.deepStrictEqual(parseAgyPresenceLockOutput(lsofOutput), [
+			'50447ad1-d4f2-4656-a9d4-5f20759a31ab',
+			'de77a1f7-99ee-46a5-9565-207e8bcb77e0',
+		]);
 	});
 });

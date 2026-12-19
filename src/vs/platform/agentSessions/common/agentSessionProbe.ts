@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { URI } from '../../../base/common/uri.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 
 export const AGENT_SESSION_PROBE_CHANNEL = 'agentSessionProbe';
@@ -11,6 +12,9 @@ export const IAgentSessionProbeService = createDecorator<IAgentSessionProbeServi
 
 // opencode scopes `session list` to the current project, so read its store directly for every project on the machine
 export const OPENCODE_QUERY = `SELECT id, COALESCE(NULLIF(title, ''), slug) AS title, directory, time_updated, time_busy, time_idle FROM session_v2 WHERE parent_id IS NULL ORDER BY time_updated DESC LIMIT 200`;
+
+// agy indexes every workspace's conversations in one SQLite database under ~/.gemini/antigravity-cli
+export const AGY_QUERY = `SELECT conversation_id, title, preview, workspace_uris, last_modified_time, status, not_fully_idle FROM conversation_summaries WHERE step_count > 0 AND parent_conversation_id = '' AND nesting_depth = 0 AND killed = 0 ORDER BY last_modified_time DESC LIMIT 200`;
 
 export interface IAgentSessionProbeService {
 
@@ -35,6 +39,36 @@ export interface IAgentSessionProbeService {
 	 * the process list. Empty where listing processes is unavailable.
 	 */
 	readOpencodeProcessSessionIds(): Promise<readonly string[]>;
+
+	/**
+	 * Top-level Antigravity sessions read from its SQLite summary database.
+	 * Empty when Antigravity or its database is missing.
+	 */
+	readAgySessions(): Promise<readonly IAgySession[]>;
+
+	/**
+	 * Session ids of live Antigravity conversations on the window's machine,
+	 * combined from the process list and open presence lock files.
+	 */
+	readAgyLiveSessionIds(): Promise<readonly string[]>;
+}
+
+export interface IAgySession {
+
+	readonly id: string;
+
+	readonly title: string;
+
+	readonly preview: string | undefined;
+
+	/** The session's working directory, an absolute path on the window's machine. */
+	readonly cwd: string;
+
+	/** Epoch milliseconds of the session's last update. */
+	readonly updated: number;
+
+	/** Whether Antigravity reports the conversation as currently running. */
+	readonly busy: boolean;
 }
 
 export interface IOpencodeSession {
@@ -132,6 +166,129 @@ export function parseOpencodeProcessSessionIds(processList: string): string[] {
 			continue;
 		}
 		const match = /--session[=\s]+(ses_[A-Za-z0-9]+)/.exec(line);
+		if (match) {
+			ids.add(match[1]);
+		}
+	}
+	return [...ids];
+}
+
+interface IRawAgySession {
+	conversation_id?: unknown;
+	title?: unknown;
+	preview?: unknown;
+	workspace_uris?: unknown;
+	last_modified_time?: unknown;
+	status?: unknown;
+	not_fully_idle?: unknown;
+}
+
+function normalizeText(value: unknown, max: number): string {
+	if (typeof value !== 'string') {
+		return '';
+	}
+	const oneLine = value.replace(/\s+/g, ' ').trim();
+	return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
+}
+
+function parseAgyWorkspaceCwd(rawWorkspaceUris: unknown): string | undefined {
+	if (typeof rawWorkspaceUris !== 'string' || !rawWorkspaceUris) {
+		return undefined;
+	}
+	let uris: unknown;
+	try {
+		uris = JSON.parse(rawWorkspaceUris);
+	} catch {
+		return undefined;
+	}
+	if (!Array.isArray(uris)) {
+		return undefined;
+	}
+	for (const entry of uris) {
+		if (typeof entry !== 'string' || !entry) {
+			continue;
+		}
+		try {
+			const uri = URI.parse(entry);
+			if (uri.scheme === 'file' && uri.path.length > 1) {
+				return uri.path;
+			}
+		} catch {
+			// skip malformed workspace URIs
+		}
+	}
+	return undefined;
+}
+
+function parseAgyTimestamp(raw: unknown): number | undefined {
+	if (typeof raw === 'number') {
+		return raw > 0 ? raw : undefined;
+	}
+	if (typeof raw !== 'string' || !raw.trim()) {
+		return undefined;
+	}
+	const parsed = Date.parse(raw.trim().replace(' ', 'T'));
+	return Number.isNaN(parsed) || parsed <= 0 ? undefined : parsed;
+}
+
+/** Rows of Antigravity's `conversation_summaries` table. */
+export function parseAgySessions(rows: unknown): IAgySession[] {
+	if (!Array.isArray(rows)) {
+		return [];
+	}
+	const sessions: IAgySession[] = [];
+	for (const row of rows as IRawAgySession[]) {
+		if (!row || typeof row !== 'object') {
+			continue;
+		}
+		const { conversation_id, title, preview, workspace_uris, last_modified_time, status, not_fully_idle } = row;
+		if (typeof conversation_id !== 'string' || !conversation_id) {
+			continue;
+		}
+		const cwd = parseAgyWorkspaceCwd(workspace_uris);
+		if (!cwd) {
+			continue;
+		}
+		const updated = parseAgyTimestamp(last_modified_time);
+		if (updated === undefined) {
+			continue;
+		}
+		const normalizedTitle = normalizeText(title, 80);
+		const normalizedPreviewTitle = normalizeText(preview, 80);
+		const resolvedPreview = normalizeText(preview, 500) || undefined;
+		const resolvedTitle = normalizedTitle || normalizedPreviewTitle || normalizeText(conversation_id, 80);
+		const busy = status === 'CASCADE_RUN_STATUS_RUNNING' || not_fully_idle === 1 || not_fully_idle === true;
+		sessions.push({ id: conversation_id, title: resolvedTitle, preview: resolvedPreview, cwd, updated, busy });
+	}
+	return sessions;
+}
+
+/**
+ * Session ids of Antigravity CLI processes found in `ps` output: a resumed CLI
+ * carries `--conversation`, `--resume`, or `-r` with the conversation id.
+ */
+export function parseAgyProcessSessionIds(processList: string): string[] {
+	const ids = new Set<string>();
+	for (const line of processList.split('\n')) {
+		if (!/^\s*(?:\S*[/\\])?agy(?:\.exe)?\s/.test(line)) {
+			continue;
+		}
+		const match = /(?:--conversation|--resume|(?:^|\s)-r)[=\s]+([A-Za-z0-9_-]+)/.exec(line);
+		if (match) {
+			ids.add(match[1]);
+		}
+	}
+	return [...ids];
+}
+
+/**
+ * Session ids of live Antigravity conversations extracted from `lsof -Fn +d <presenceDir>`
+ * output, matching open `<conversationId>.lock` files.
+ */
+export function parseAgyPresenceLockOutput(lsofOutput: string): string[] {
+	const ids = new Set<string>();
+	for (const line of lsofOutput.split('\n')) {
+		const match = /^n.*[/\\]([A-Za-z0-9_-]+)\.lock$/.exec(line.trim());
 		if (match) {
 			ids.add(match[1]);
 		}

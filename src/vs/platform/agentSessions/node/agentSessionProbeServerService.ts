@@ -5,7 +5,7 @@
 
 import { execFile } from 'child_process';
 import { homedir } from 'os';
-import { IAgentSessionProbeService, IOpencodeSession, OPENCODE_QUERY, parseOpencodeProcessSessionIds, parseOpencodeSessions } from '../common/agentSessionProbe.js';
+import { AGY_QUERY, IAgySession, IAgentSessionProbeService, IOpencodeSession, OPENCODE_QUERY, parseAgyPresenceLockOutput, parseAgyProcessSessionIds, parseAgySessions, parseOpencodeProcessSessionIds, parseOpencodeSessions } from '../common/agentSessionProbe.js';
 
 // the sessions view polls live state, so a read must not outlive the poll interval
 const CACHE_TTL_MS = 2_000;
@@ -14,6 +14,7 @@ const MAX_BUFFER = 2 * 1024 * 1024;
 
 // `sqlite3` prints one JSON array, so the query nests the shared projection
 const OPENCODE_JSON_QUERY = `SELECT json_group_array(json_object('id', id, 'title', title, 'directory', directory, 'time_updated', time_updated, 'time_busy', time_busy, 'time_idle', time_idle)) FROM (${OPENCODE_QUERY})`;
+const AGY_JSON_QUERY = `SELECT json_group_array(json_object('conversation_id', conversation_id, 'title', title, 'preview', preview, 'workspace_uris', workspace_uris, 'last_modified_time', last_modified_time, 'status', status, 'not_fully_idle', not_fully_idle)) FROM (${AGY_QUERY})`;
 
 /**
  * Serves agent store reads for remote windows from the remote host. The prebuilt
@@ -67,6 +68,59 @@ export class AgentSessionProbeServerService implements IAgentSessionProbeService
 			execFile('ps', ['-axww', '-o', 'command='], { timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER }, (error, stdout) => resolve(parseOpencodeProcessSessionIds(String(stdout))));
 		});
 	}
+
+	private agyCache: { at: number; sessions: IAgySession[] } | undefined;
+	private agyInFlight: Promise<IAgySession[]> | undefined;
+
+	async readAgySessions(): Promise<readonly IAgySession[]> {
+		if (this.agyCache && Date.now() - this.agyCache.at < CACHE_TTL_MS) {
+			return this.agyCache.sessions;
+		}
+		this.agyInFlight ??= this.readAgy().then(sessions => {
+			this.agyCache = { at: Date.now(), sessions };
+			return sessions;
+		}).finally(() => {
+			this.agyInFlight = undefined;
+		});
+		return this.agyInFlight;
+	}
+
+	private async readAgy(): Promise<IAgySession[]> {
+		const dbPath = agyDatabasePath();
+		const first = await execSqliteJson(['-readonly', dbPath, AGY_JSON_QUERY]);
+		// WAL databases without a `-shm` file fail plain read-only opens; fall back to immutable URI mode
+		const result = first.error ? await execSqliteJson([`file:${dbPath}?mode=ro&immutable=1`, AGY_JSON_QUERY]) : first;
+		let rows: unknown;
+		try {
+			rows = JSON.parse(result.stdout);
+		} catch {
+			rows = undefined;
+		}
+		return parseAgySessions(rows);
+	}
+
+	async readAgyLiveSessionIds(): Promise<readonly string[]> {
+		const home = homedir();
+		const [processIds, cliLockIds, appLockIds] = await Promise.all([
+			execLines('ps', ['-axww', '-o', 'command='], parseAgyProcessSessionIds),
+			execLines('lsof', ['-Fn', '+d', `${home}/.gemini/antigravity-cli/presence`], parseAgyPresenceLockOutput),
+			execLines('lsof', ['-Fn', '+d', `${home}/.gemini/antigravity/presence`], parseAgyPresenceLockOutput),
+		]);
+		return [...new Set([...processIds, ...cliLockIds, ...appLockIds])];
+	}
+}
+
+function execSqliteJson(args: readonly string[]): Promise<{ error: Error | null; stdout: string }> {
+	return new Promise(resolve => {
+		// shortcut: expects the `sqlite3` CLI on the remote PATH; JSON1 is compiled into common distro builds
+		execFile('sqlite3', args, { timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER }, (error, stdout) => resolve({ error, stdout: String(stdout) }));
+	});
+}
+
+function execLines(file: string, args: readonly string[], parse: (stdout: string) => string[]): Promise<string[]> {
+	return new Promise(resolve => {
+		execFile(file, args, { timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER }, (_error, stdout) => resolve(parse(String(stdout))));
+	});
 }
 
 /** opencode keeps its database in the XDG data home. */
@@ -74,4 +128,9 @@ function opencodeDatabasePath(): string {
 	// shortcut: assumes the XDG location on every OS; opencode's Windows location is untested
 	const dataHome = process.env['XDG_DATA_HOME'] || `${homedir()}/.local/share`;
 	return `${dataHome}/opencode/opencode.db`;
+}
+
+/** Antigravity CLI keeps its conversation summary database under `~/.gemini/antigravity-cli`. */
+function agyDatabasePath(): string {
+	return `${homedir()}/.gemini/antigravity-cli/conversation_summaries.db`;
 }
