@@ -5,7 +5,7 @@
 
 import { execFile } from 'child_process';
 import { homedir } from 'os';
-import { AGY_QUERY, IAgySession, IAgentSessionProbeService, IOpencodeSession, OPENCODE_QUERY, parseAgyPresenceLockOutput, parseAgyProcessSessionIds, parseAgySessions, parseOpencodeProcessSessionIds, parseOpencodeSessions } from '../common/agentSessionProbe.js';
+import { AGY_QUERY, IAgySession, IAgentSessionProbeService, IOpencodeSession, OPENCODE_QUERY, mergeAgySessions, parseAgyPresenceLockOutput, parseAgyProcessSessionIds, parseAgySessions, parseOpencodeProcessSessionIds, parseOpencodeSessions } from '../common/agentSessionProbe.js';
 
 const CACHE_TTL_MS = 10_000;
 // the sessions view polls live state, so a read must not outlive the poll interval
@@ -114,11 +114,13 @@ export class AgentSessionProbeMainService implements IAgentSessionProbeService {
 		} catch {
 			return [];
 		}
-		const dbPath = agyDatabasePath();
-		const rows = await queryAgy(sqlite3.default, dbPath, sqlite3.default.OPEN_READONLY)
-			// WAL databases without a `-shm` file fail plain read-only opens; fall back to immutable URI mode
-			?? await queryAgy(sqlite3.default, `file:${dbPath}?mode=ro&immutable=1`, sqlite3.default.OPEN_READONLY | sqlite3.default.OPEN_URI);
-		return parseAgySessions(rows);
+		const groups = await Promise.all(agyDatabasePaths().map(async ({ path: dbPath, appDataDir }) => {
+			const rows = await queryAgy(sqlite3.default, dbPath, sqlite3.default.OPEN_READONLY)
+				// WAL databases without a `-shm` file fail plain read-only opens; fall back to immutable URI mode
+				?? await queryAgy(sqlite3.default, `file:${dbPath}?mode=ro&immutable=1`, sqlite3.default.OPEN_READONLY | sqlite3.default.OPEN_URI);
+			return parseAgySessions(rows, appDataDir);
+		}));
+		return mergeAgySessions(groups);
 	}
 }
 
@@ -150,7 +152,11 @@ function opencodeDatabasePath(): string {
 	return `${dataHome}/opencode/opencode.db`;
 }
 
-/** Antigravity CLI keeps its conversation summary database under `~/.gemini/antigravity-cli`. */
-function agyDatabasePath(): string {
-	return `${homedir()}/.gemini/antigravity-cli/conversation_summaries.db`;
+/** Antigravity keeps conversation summary databases under both `~/.gemini/antigravity-cli` and `~/.gemini/antigravity`. */
+function agyDatabasePaths(): readonly { path: string; appDataDir: string }[] {
+	const home = homedir();
+	return [
+		{ path: `${home}/.gemini/antigravity-cli/conversation_summaries.db`, appDataDir: 'antigravity-cli' },
+		{ path: `${home}/.gemini/antigravity/conversation_summaries.db`, appDataDir: 'antigravity' },
+	];
 }

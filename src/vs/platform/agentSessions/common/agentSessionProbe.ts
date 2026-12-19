@@ -14,7 +14,7 @@ export const IAgentSessionProbeService = createDecorator<IAgentSessionProbeServi
 export const OPENCODE_QUERY = `SELECT id, COALESCE(NULLIF(title, ''), slug) AS title, directory, time_updated, time_busy, time_idle FROM session_v2 WHERE parent_id IS NULL ORDER BY time_updated DESC LIMIT 200`;
 
 // agy indexes every workspace's conversations in one SQLite database under ~/.gemini/antigravity-cli
-export const AGY_QUERY = `SELECT conversation_id, title, preview, workspace_uris, last_modified_time, status, not_fully_idle FROM conversation_summaries WHERE step_count > 0 AND parent_conversation_id = '' AND nesting_depth = 0 AND killed = 0 ORDER BY last_modified_time DESC LIMIT 200`;
+export const AGY_QUERY = `SELECT conversation_id, title, preview, workspace_uris, last_modified_time, status, not_fully_idle, app_data_dir FROM conversation_summaries WHERE step_count > 0 AND parent_conversation_id = '' AND nesting_depth = 0 AND killed = 0 ORDER BY last_modified_time DESC LIMIT 200`;
 
 export interface IAgentSessionProbeService {
 
@@ -69,6 +69,9 @@ export interface IAgySession {
 
 	/** Whether Antigravity reports the conversation as currently running. */
 	readonly busy: boolean;
+
+	/** Antigravity app data directory owning the conversation (`antigravity-cli` or `antigravity`). */
+	readonly appDataDir?: string;
 }
 
 export interface IOpencodeSession {
@@ -181,6 +184,12 @@ interface IRawAgySession {
 	last_modified_time?: unknown;
 	status?: unknown;
 	not_fully_idle?: unknown;
+	app_data_dir?: unknown;
+}
+
+function parseAgyAppDataDir(raw: unknown, fallback: string | undefined): string | undefined {
+	const candidate = typeof raw === 'string' && raw.trim() ? raw.trim() : fallback?.trim();
+	return candidate && /^[A-Za-z0-9._-]+$/.test(candidate) ? candidate : undefined;
 }
 
 function normalizeText(value: unknown, max: number): string {
@@ -232,7 +241,7 @@ function parseAgyTimestamp(raw: unknown): number | undefined {
 }
 
 /** Rows of Antigravity's `conversation_summaries` table. */
-export function parseAgySessions(rows: unknown): IAgySession[] {
+export function parseAgySessions(rows: unknown, defaultAppDataDir?: string): IAgySession[] {
 	if (!Array.isArray(rows)) {
 		return [];
 	}
@@ -241,7 +250,7 @@ export function parseAgySessions(rows: unknown): IAgySession[] {
 		if (!row || typeof row !== 'object') {
 			continue;
 		}
-		const { conversation_id, title, preview, workspace_uris, last_modified_time, status, not_fully_idle } = row;
+		const { conversation_id, title, preview, workspace_uris, last_modified_time, status, not_fully_idle, app_data_dir } = row;
 		if (typeof conversation_id !== 'string' || !conversation_id) {
 			continue;
 		}
@@ -258,9 +267,40 @@ export function parseAgySessions(rows: unknown): IAgySession[] {
 		const resolvedPreview = normalizeText(preview, 500) || undefined;
 		const resolvedTitle = normalizedTitle || normalizedPreviewTitle || normalizeText(conversation_id, 80);
 		const busy = status === 'CASCADE_RUN_STATUS_RUNNING' || not_fully_idle === 1 || not_fully_idle === true;
-		sessions.push({ id: conversation_id, title: resolvedTitle, preview: resolvedPreview, cwd, updated, busy });
+		const appDataDir = parseAgyAppDataDir(app_data_dir, defaultAppDataDir);
+		sessions.push({ id: conversation_id, title: resolvedTitle, preview: resolvedPreview, cwd, updated, busy, appDataDir });
 	}
 	return sessions;
+}
+
+/**
+ * Merges Antigravity sessions from multiple summary databases, deduplicating by
+ * conversation id, keeping the freshest entry, preserving `busy` and `appDataDir`,
+ * and sorting newest first.
+ */
+export function mergeAgySessions(groups: readonly (readonly IAgySession[])[]): IAgySession[] {
+	const merged = new Map<string, IAgySession>();
+	for (const group of groups) {
+		for (const session of group) {
+			const existing = merged.get(session.id);
+			if (!existing) {
+				merged.set(session.id, session);
+				continue;
+			}
+			const busy = existing.busy || session.busy;
+			if (session.updated > existing.updated) {
+				merged.set(session.id, { ...session, busy, appDataDir: session.appDataDir ?? existing.appDataDir });
+			} else if (session.updated === existing.updated && !existing.preview && session.preview) {
+				merged.set(session.id, { ...session, busy, appDataDir: session.appDataDir ?? existing.appDataDir });
+			} else {
+				const appDataDir = existing.appDataDir ?? session.appDataDir;
+				if (busy !== existing.busy || appDataDir !== existing.appDataDir) {
+					merged.set(session.id, { ...existing, busy, appDataDir });
+				}
+			}
+		}
+	}
+	return [...merged.values()].sort((a, b) => b.updated - a.updated);
 }
 
 /**

@@ -43,12 +43,14 @@ const CLAUDE_EXTENSION_ID = 'anthropic.claude-code';
 const CLAUDE_UI_COMMAND = 'claude-vscode.editor.open';
 
 /** How each agent resumes one of its sessions in a terminal. */
-const RESUME_COMMANDS: Record<AgentKind, (id: string) => string> = {
-	claude: id => `claude --resume ${id}`,
-	codex: id => `codex resume ${id}`,
-	pi: id => `pi --session ${id}`,
-	opencode: id => `opencode --session ${id}`,
-	agy: id => `agy --conversation ${id}`,
+const RESUME_COMMANDS: Record<AgentKind, (session: IAgentSession) => string> = {
+	claude: session => `claude --resume ${session.id}`,
+	codex: session => `codex resume ${session.id}`,
+	pi: session => `pi --session ${session.id}`,
+	opencode: session => `opencode --session ${session.id}`,
+	agy: session => session.appDataDir && session.appDataDir !== 'antigravity-cli'
+		? `agy --app_data_dir=${session.appDataDir} --conversation ${session.id}`
+		: `agy --conversation ${session.id}`,
 };
 
 const PROJECT_VIEW_ITEM_CONTEXT = ContextKeyExpr.and(ContextKeyExpr.equals('view', VIEW_ID), ContextKeyExpr.equals('viewItem', 'agentSessionProject'));
@@ -210,7 +212,7 @@ class OpenSessionAction extends Action2 {
 			// Terminal editor opens are serialized behind earlier restores, so reveal this one explicitly.
 			await terminalService.focusInstance(terminal);
 			// Wait for the shell prompt before typing: startup can swallow the newline and drop the command.
-			await terminal.runCommand(RESUME_COMMANDS[session.agent](session.id), true);
+			await terminal.runCommand(RESUME_COMMANDS[session.agent](session), true);
 		} catch (error) {
 			notificationService.error(error instanceof Error ? error : String(error));
 		}

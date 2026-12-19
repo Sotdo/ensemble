@@ -5,7 +5,7 @@
 
 import { execFile } from 'child_process';
 import { homedir } from 'os';
-import { AGY_QUERY, IAgySession, IAgentSessionProbeService, IOpencodeSession, OPENCODE_QUERY, parseAgyPresenceLockOutput, parseAgyProcessSessionIds, parseAgySessions, parseOpencodeProcessSessionIds, parseOpencodeSessions } from '../common/agentSessionProbe.js';
+import { AGY_QUERY, IAgySession, IAgentSessionProbeService, IOpencodeSession, OPENCODE_QUERY, mergeAgySessions, parseAgyPresenceLockOutput, parseAgyProcessSessionIds, parseAgySessions, parseOpencodeProcessSessionIds, parseOpencodeSessions } from '../common/agentSessionProbe.js';
 
 // the sessions view polls live state, so a read must not outlive the poll interval
 const CACHE_TTL_MS = 2_000;
@@ -14,7 +14,7 @@ const MAX_BUFFER = 2 * 1024 * 1024;
 
 // `sqlite3` prints one JSON array, so the query nests the shared projection
 const OPENCODE_JSON_QUERY = `SELECT json_group_array(json_object('id', id, 'title', title, 'directory', directory, 'time_updated', time_updated, 'time_busy', time_busy, 'time_idle', time_idle)) FROM (${OPENCODE_QUERY})`;
-const AGY_JSON_QUERY = `SELECT json_group_array(json_object('conversation_id', conversation_id, 'title', title, 'preview', preview, 'workspace_uris', workspace_uris, 'last_modified_time', last_modified_time, 'status', status, 'not_fully_idle', not_fully_idle)) FROM (${AGY_QUERY})`;
+const AGY_JSON_QUERY = `SELECT json_group_array(json_object('conversation_id', conversation_id, 'title', title, 'preview', preview, 'workspace_uris', workspace_uris, 'last_modified_time', last_modified_time, 'status', status, 'not_fully_idle', not_fully_idle, 'app_data_dir', app_data_dir)) FROM (${AGY_QUERY})`;
 
 /**
  * Serves agent store reads for remote windows from the remote host. The prebuilt
@@ -86,17 +86,19 @@ export class AgentSessionProbeServerService implements IAgentSessionProbeService
 	}
 
 	private async readAgy(): Promise<IAgySession[]> {
-		const dbPath = agyDatabasePath();
-		const first = await execSqliteJson(['-readonly', dbPath, AGY_JSON_QUERY]);
-		// WAL databases without a `-shm` file fail plain read-only opens; fall back to immutable URI mode
-		const result = first.error ? await execSqliteJson([`file:${dbPath}?mode=ro&immutable=1`, AGY_JSON_QUERY]) : first;
-		let rows: unknown;
-		try {
-			rows = JSON.parse(result.stdout);
-		} catch {
-			rows = undefined;
-		}
-		return parseAgySessions(rows);
+		const groups = await Promise.all(agyDatabasePaths().map(async ({ path: dbPath, appDataDir }) => {
+			const first = await execSqliteJson(['-readonly', dbPath, AGY_JSON_QUERY]);
+			// WAL databases without a `-shm` file fail plain read-only opens; fall back to immutable URI mode
+			const result = first.error ? await execSqliteJson([`file:${dbPath}?mode=ro&immutable=1`, AGY_JSON_QUERY]) : first;
+			let rows: unknown;
+			try {
+				rows = JSON.parse(result.stdout);
+			} catch {
+				rows = undefined;
+			}
+			return parseAgySessions(rows, appDataDir);
+		}));
+		return mergeAgySessions(groups);
 	}
 
 	async readAgyLiveSessionIds(): Promise<readonly string[]> {
@@ -130,7 +132,11 @@ function opencodeDatabasePath(): string {
 	return `${dataHome}/opencode/opencode.db`;
 }
 
-/** Antigravity CLI keeps its conversation summary database under `~/.gemini/antigravity-cli`. */
-function agyDatabasePath(): string {
-	return `${homedir()}/.gemini/antigravity-cli/conversation_summaries.db`;
+/** Antigravity keeps conversation summary databases under both `~/.gemini/antigravity-cli` and `~/.gemini/antigravity`. */
+function agyDatabasePaths(): readonly { path: string; appDataDir: string }[] {
+	const home = homedir();
+	return [
+		{ path: `${home}/.gemini/antigravity-cli/conversation_summaries.db`, appDataDir: 'antigravity-cli' },
+		{ path: `${home}/.gemini/antigravity/conversation_summaries.db`, appDataDir: 'antigravity' },
+	];
 }

@@ -45,6 +45,9 @@ export interface IAgentSession {
 	readonly lastAsk: string | undefined;
 
 	readonly lastReply: string | undefined;
+
+	/** Antigravity app data directory owning the conversation (`antigravity-cli` or `antigravity`). */
+	readonly appDataDir?: string;
 }
 
 export interface IAgentLiveSession {
@@ -456,6 +459,7 @@ export class AgentSessionStore {
 			lastUpdated: entry.updated,
 			lastAsk: entry.preview,
 			lastReply: undefined,
+			appDataDir: entry.appDataDir,
 		}));
 	}
 

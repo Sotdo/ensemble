@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { parseAgyPresenceLockOutput, parseAgyProcessSessionIds, parseAgySessions, parseOpencodeProcessSessionIds, parseOpencodeSessions, parseWaitingSessions } from '../../common/agentSessionProbe.js';
+import { mergeAgySessions, parseAgyPresenceLockOutput, parseAgyProcessSessionIds, parseAgySessions, parseOpencodeProcessSessionIds, parseOpencodeSessions, parseWaitingSessions } from '../../common/agentSessionProbe.js';
 
 suite('AgentSessionProbe', () => {
 
@@ -69,6 +69,7 @@ suite('AgentSessionProbe', () => {
 				last_modified_time: '2026-11-25 07:52:31.413851+00:00',
 				status: 'CASCADE_RUN_STATUS_IDLE',
 				not_fully_idle: 0,
+				app_data_dir: 'antigravity',
 			},
 			{
 				conversation_id: 'conv-preview',
@@ -78,6 +79,7 @@ suite('AgentSessionProbe', () => {
 				last_modified_time: '2026-11-26 01:02:03+00:00',
 				status: 'CASCADE_RUN_STATUS_RUNNING',
 				not_fully_idle: 0,
+				app_data_dir: '',
 			},
 			{
 				conversation_id: 'conv-not-idle',
@@ -87,6 +89,7 @@ suite('AgentSessionProbe', () => {
 				last_modified_time: 1700000000000,
 				status: 'CASCADE_RUN_STATUS_IDLE',
 				not_fully_idle: 1,
+				app_data_dir: 'bad dir;rm -rf',
 			},
 			{
 				conversation_id: 'conv-root-only',
@@ -117,7 +120,7 @@ suite('AgentSessionProbe', () => {
 			},
 			null,
 		];
-		assert.deepStrictEqual(parseAgySessions(rows), [
+		assert.deepStrictEqual(parseAgySessions(rows, 'antigravity-cli'), [
 			{
 				id: 'conv-titled',
 				title: 'Fix bug',
@@ -125,6 +128,7 @@ suite('AgentSessionProbe', () => {
 				cwd: '/Users/dev/my repo',
 				updated: Date.parse('2026-11-25T07:52:31.413851+00:00'),
 				busy: false,
+				appDataDir: 'antigravity',
 			},
 			{
 				id: 'conv-preview',
@@ -133,6 +137,7 @@ suite('AgentSessionProbe', () => {
 				cwd: '/repo/busy',
 				updated: Date.parse('2026-11-26T01:02:03+00:00'),
 				busy: true,
+				appDataDir: 'antigravity-cli',
 			},
 			{
 				id: 'conv-not-idle',
@@ -141,6 +146,7 @@ suite('AgentSessionProbe', () => {
 				cwd: '/repo/idle',
 				updated: 1700000000000,
 				busy: true,
+				appDataDir: undefined,
 			},
 		]);
 		assert.deepStrictEqual(parseAgySessions('not rows'), []);
@@ -149,6 +155,7 @@ suite('AgentSessionProbe', () => {
 	test('finds resumed agy processes in the process list', () => {
 		const processList = [
 			'agy --conversation 50447ad1-d4f2-4656-a9d4-5f20759a31ab',
+			'agy --app_data_dir=antigravity --conversation app-conv-id',
 			'/Users/x/.gemini/bin/agy --resume=conv_two --model pro',
 			'agy -r conv-three',
 			'agy --conversation 50447ad1-d4f2-4656-a9d4-5f20759a31ab',
@@ -159,6 +166,7 @@ suite('AgentSessionProbe', () => {
 		].join('\n');
 		assert.deepStrictEqual(parseAgyProcessSessionIds(processList), [
 			'50447ad1-d4f2-4656-a9d4-5f20759a31ab',
+			'app-conv-id',
 			'conv_two',
 			'conv-three',
 		]);
@@ -180,6 +188,25 @@ suite('AgentSessionProbe', () => {
 		assert.deepStrictEqual(parseAgyPresenceLockOutput(lsofOutput), [
 			'50447ad1-d4f2-4656-a9d4-5f20759a31ab',
 			'de77a1f7-99ee-46a5-9565-207e8bcb77e0',
+		]);
+	});
+
+	test('merges agy sessions across databases keeping newer entries, busy state and appDataDir', () => {
+		const merged = mergeAgySessions([
+			[
+				{ id: 'older-first', title: 'Old', preview: undefined, cwd: '/repo/a', updated: 100, busy: true, appDataDir: 'antigravity-cli' },
+				{ id: 'only-cli', title: 'CLI', preview: 'cli', cwd: '/repo/b', updated: 200, busy: false, appDataDir: 'antigravity-cli' },
+			],
+			[
+				{ id: 'older-first', title: 'New', preview: 'new', cwd: '/repo/a', updated: 300, busy: false, appDataDir: 'antigravity' },
+				{ id: 'same-ts', title: 'No Preview', preview: undefined, cwd: '/repo/c', updated: 250, busy: false, appDataDir: 'antigravity' },
+				{ id: 'same-ts', title: 'With Preview', preview: 'preview', cwd: '/repo/c', updated: 250, busy: true, appDataDir: undefined },
+			],
+		]);
+		assert.deepStrictEqual(merged, [
+			{ id: 'older-first', title: 'New', preview: 'new', cwd: '/repo/a', updated: 300, busy: true, appDataDir: 'antigravity' },
+			{ id: 'same-ts', title: 'With Preview', preview: 'preview', cwd: '/repo/c', updated: 250, busy: true, appDataDir: 'antigravity' },
+			{ id: 'only-cli', title: 'CLI', preview: 'cli', cwd: '/repo/b', updated: 200, busy: false, appDataDir: 'antigravity-cli' },
 		]);
 	});
 });
