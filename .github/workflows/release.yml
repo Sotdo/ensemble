@@ -1,0 +1,236 @@
+name: Release Ensemble
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag name (defaults to the triggering ref name)
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  NODE_OPTIONS: --max-old-space-size=8192
+  ELECTRON_SKIP_BINARY_DOWNLOAD: '0'
+
+jobs:
+  build-macos:
+    name: macOS (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            os: macos-14
+          - arch: x64
+            os: macos-15-intel
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: echo "tag=${{ inputs.tag || github.ref_name }}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build macOS app
+        run: pnpm run gulp vscode-darwin-${{ matrix.arch }}
+
+      - name: Verify app bundle
+        shell: bash
+        run: |
+          APP="../VSCode-darwin-${{ matrix.arch }}/Ensemble.app"
+          test -d "$APP"
+          test -d "$APP/Contents/Resources/app/extensions/ensemble-remote-ssh"
+          test -f "$APP/Contents/Resources/app/out/vs/workbench/contrib/agentSessions/browser/media/agy-done-dark.svg"
+
+      - name: Ad-hoc sign and package
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          APP="../VSCode-darwin-${{ matrix.arch }}/Ensemble.app"
+          codesign --force --deep --sign - "$APP"
+          mkdir -p dist-release
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "dist-release/Ensemble-${RELEASE_TAG}-darwin-${{ matrix.arch }}.zip"
+          STAGING="$(mktemp -d)"
+          cp -R "$APP" "$STAGING/Ensemble.app"
+          ln -s /Applications "$STAGING/Applications"
+          hdiutil create -volname "Ensemble" -srcfolder "$STAGING" -ov -format UDZO "dist-release/Ensemble-${RELEASE_TAG}-darwin-${{ matrix.arch }}.dmg"
+          rm -rf "$STAGING"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ensemble-darwin-${{ matrix.arch }}
+          path: dist-release/*
+          if-no-files-found: error
+
+  build-linux:
+    name: Linux (x64 + remote server)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: echo "tag=${{ inputs.tag || github.ref_name }}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libx11-dev libxkbfile-dev libsecret-1-dev libkrb5-dev fakeroot dpkg
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Linux desktop app
+        run: pnpm run gulp vscode-linux-x64
+
+      - name: Build Linux .deb package
+        run: |
+          pnpm run gulp vscode-linux-x64-prepare-deb
+          pnpm run gulp vscode-linux-x64-build-deb
+
+      - name: Build Linux remote SSH server (REH)
+        run: pnpm run gulp vscode-reh-linux-x64
+
+      - name: Package Linux artifacts
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          mkdir -p dist-release
+          tar -czf "dist-release/Ensemble-${RELEASE_TAG}-linux-x64.tar.gz" -C ../VSCode-linux-x64 .
+          cp .build/linux/deb/amd64/deb/*.deb "dist-release/Ensemble-${RELEASE_TAG}-linux-x64.deb"
+          tar -czf "dist-release/Ensemble-server-${RELEASE_TAG}-linux-x64.tar.gz" -C ../vscode-reh-linux-x64 .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ensemble-linux-x64
+          path: dist-release/*
+          if-no-files-found: error
+
+  build-windows:
+    name: Windows (x64)
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Resolve release tag
+        id: meta
+        run: echo "tag=${{ inputs.tag || github.ref_name }}" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Add signtool.exe to PATH
+        run: |
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -like '*\x64\signtool.exe' } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if ($signtool) {
+            $signtool.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Windows desktop app
+        run: pnpm run gulp vscode-win32-x64
+
+      - name: Build Windows installer
+        run: |
+          pnpm run gulp vscode-win32-x64-inno-updater
+          pnpm run gulp vscode-win32-x64-user-setup
+
+      - name: Package Windows artifacts
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          Compress-Archive -Path "..\VSCode-win32-x64\*" -DestinationPath "dist-release\Ensemble-$env:RELEASE_TAG-win32-x64.zip" -Force
+          $setup = Get-Item ".build\win32-x64\user-setup\VSCodeSetup.exe"
+          Copy-Item $setup.FullName "dist-release\Ensemble-$env:RELEASE_TAG-win32-x64-setup.exe"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ensemble-win32-x64
+          path: dist-release/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-macos, build-linux, build-windows]
+    if: always() && (needs.build-macos.result == 'success' || needs.build-linux.result == 'success' || needs.build-windows.result == 'success')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: echo "tag=${{ inputs.tag || github.ref_name }}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Ensemble ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: release-assets/*
+          body: |
+            ### Installation Notes
+
+            - **macOS (`arm64` / `x64`)**: Builds are ad-hoc signed (not notarized). If macOS Gatekeeper blocks the first launch, run:
+              ```bash
+              xattr -cr /Applications/Ensemble.app
+              ```
+            - **Linux (`x64`)**: Install the `.deb` package or extract `.tar.gz`.
+            - **Linux remote server (`Ensemble-server-*-linux-x64.tar.gz`)**: Standalone server archive compatible with the built-in `ensemble-remote-ssh` extension.
+            - **Windows (`x64`)**: Run the installer (or extract `.zip`). SmartScreen may warn because the binary is unsigned.
