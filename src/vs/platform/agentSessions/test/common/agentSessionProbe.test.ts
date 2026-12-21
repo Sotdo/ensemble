@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { mergeAgySessions, parseAgyPresenceLockOutput, parseAgyProcessSessionIds, parseAgySessions, parseOpencodeProcessSessionIds, parseOpencodeSessions, parseWaitingSessions } from '../../common/agentSessionProbe.js';
+import { mergeAgySessions, parseAgyPresenceLocks, parseAgyProcesses, parseAgySessions, parseOpencodeProcesses, parseOpencodeSessions, parseWaitingSessions } from '../../common/agentSessionProbe.js';
 
 suite('AgentSessionProbe', () => {
 
@@ -49,14 +49,17 @@ suite('AgentSessionProbe', () => {
 
 	test('finds running opencode TUIs in the process list', () => {
 		const processList = [
-			'opencode --session ses_d9a645fa9ffeBjn6z6Nu6fUUVl',
-			'/usr/local/bin/opencode --session=ses_other --continue',
-			'/data/a/x/.nvm/versions/node/v22.20.0/bin/opencode.exe serve --service',
-			'sqlite3 -readonly /home/user/.local/share/opencode/opencode.db SELECT 1',
-			'node /usr/lib/opencode-server/index.js',
-			'/bin/zsh -i',
+			'101 opencode --session ses_d9a645fa9ffeBjn6z6Nu6fUUVl',
+			'202 /usr/local/bin/opencode --session=ses_other --continue',
+			'303 /data/a/x/.nvm/versions/node/v22.20.0/bin/opencode.exe serve --service',
+			'404 sqlite3 -readonly /home/user/.local/share/opencode/opencode.db SELECT 1',
+			'505 node /usr/lib/opencode-server/index.js',
+			'606 /bin/zsh -i',
 		].join('\n');
-		assert.deepStrictEqual(parseOpencodeProcessSessionIds(processList), ['ses_d9a645fa9ffeBjn6z6Nu6fUUVl', 'ses_other']);
+		assert.deepStrictEqual(parseOpencodeProcesses(processList), [
+			{ id: 'ses_d9a645fa9ffeBjn6z6Nu6fUUVl', pid: 101 },
+			{ id: 'ses_other', pid: 202 },
+		]);
 	});
 
 	test('keeps usable agy rows and drops placeholders and malformed ones', () => {
@@ -154,21 +157,21 @@ suite('AgentSessionProbe', () => {
 
 	test('finds resumed agy processes in the process list', () => {
 		const processList = [
-			'agy --conversation 50447ad1-d4f2-4656-a9d4-5f20759a31ab',
-			'agy --app_data_dir=antigravity --conversation app-conv-id',
-			'/Users/x/.gemini/bin/agy --resume=conv_two --model pro',
-			'agy -r conv-three',
-			'agy --conversation 50447ad1-d4f2-4656-a9d4-5f20759a31ab',
-			'agy --hub --hub-port=64235 --app_data_dir=antigravity',
-			'grep agy --resume ignored-grep',
-			'myagy --resume ignored-prefix',
-			'/bin/zsh -i',
+			'701 agy --conversation 50447ad1-d4f2-4656-a9d4-5f20759a31ab',
+			'702 agy --app_data_dir=antigravity --conversation app-conv-id',
+			'703 /Users/x/.gemini/bin/agy --resume=conv_two --model pro',
+			'704 agy -r conv-three',
+			'705 agy --conversation 50447ad1-d4f2-4656-a9d4-5f20759a31ab',
+			'706 agy --hub --hub-port=64235 --app_data_dir=antigravity',
+			'707 grep agy --resume ignored-grep',
+			'708 myagy --resume ignored-prefix',
+			'709 /bin/zsh -i',
 		].join('\n');
-		assert.deepStrictEqual(parseAgyProcessSessionIds(processList), [
-			'50447ad1-d4f2-4656-a9d4-5f20759a31ab',
-			'app-conv-id',
-			'conv_two',
-			'conv-three',
+		assert.deepStrictEqual(parseAgyProcesses(processList), [
+			{ id: '50447ad1-d4f2-4656-a9d4-5f20759a31ab', pid: 701 },
+			{ id: 'app-conv-id', pid: 702 },
+			{ id: 'conv_two', pid: 703 },
+			{ id: 'conv-three', pid: 704 },
 		]);
 	});
 
@@ -185,9 +188,9 @@ suite('AgentSessionProbe', () => {
 			'f13',
 			'n/Users/x/.gemini/antigravity/presence/50447ad1-d4f2-4656-a9d4-5f20759a31ab.lock',
 		].join('\n');
-		assert.deepStrictEqual(parseAgyPresenceLockOutput(lsofOutput), [
-			'50447ad1-d4f2-4656-a9d4-5f20759a31ab',
-			'de77a1f7-99ee-46a5-9565-207e8bcb77e0',
+		assert.deepStrictEqual(parseAgyPresenceLocks(lsofOutput), [
+			{ id: '50447ad1-d4f2-4656-a9d4-5f20759a31ab', pid: 99611 },
+			{ id: 'de77a1f7-99ee-46a5-9565-207e8bcb77e0', pid: 72466 },
 		]);
 	});
 

@@ -34,7 +34,7 @@ import { IExtensionService } from '../../../services/extensions/common/extension
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { ISCMService, ISCMViewService } from '../../scm/common/scm.js';
 import { ITerminalService } from '../../terminal/browser/terminal.js';
-import { AgentSessionsTreeDataProvider, PROJECT_HANDLE_PREFIX, WORKTREE_HANDLE_PREFIX } from './agentSessionsView.js';
+import { AgentSessionsTreeDataProvider, PROJECT_HANDLE_PREFIX, SESSION_HANDLE_PREFIX, WORKTREE_HANDLE_PREFIX } from './agentSessionsView.js';
 
 const CONTAINER_ID = 'workbench.view.agentSessions';
 const VIEW_ID = 'workbench.view.agentSessions.sessions';
@@ -54,6 +54,7 @@ const RESUME_COMMANDS: Record<AgentKind, (session: IAgentSession) => string> = {
 };
 
 const PROJECT_VIEW_ITEM_CONTEXT = ContextKeyExpr.and(ContextKeyExpr.equals('view', VIEW_ID), ContextKeyExpr.equals('viewItem', 'agentSessionProject'));
+const RUNNING_SESSION_CONTEXT = ContextKeyExpr.and(ContextKeyExpr.equals('view', VIEW_ID), ContextKeyExpr.equals('viewItem', 'agentSessionRunning'));
 
 let sessionsProvider: AgentSessionsTreeDataProvider | undefined;
 
@@ -351,6 +352,33 @@ class NewSessionAction extends Action2 {
 	}
 }
 
+class CloseSessionAction extends Action2 {
+
+	constructor() {
+		super({
+			id: 'agentSessions.closeSession',
+			title: localize2('agentSessions.closeSession', "Close Session"),
+			icon: Codicon.stopCircle,
+			f1: false,
+			menu: [
+				{ id: MenuId.ViewItemContext, when: RUNNING_SESSION_CONTEXT, group: 'inline' },
+				{ id: MenuId.ViewItemContext, when: RUNNING_SESSION_CONTEXT, group: 'navigation' },
+			],
+		});
+	}
+
+	async run(accessor: ServicesAccessor, handle: TreeViewItemHandleArg): Promise<void> {
+		if (handle?.$treeViewId !== VIEW_ID || !handle.$treeItemHandle?.startsWith(SESSION_HANDLE_PREFIX)) {
+			return;
+		}
+		const notificationService = accessor.get(INotificationService);
+		const closed = await sessionsProvider?.closeSession(handle.$treeItemHandle);
+		if (closed === false) {
+			notificationService.error(localize('agentSessions.closeSessionFailed', "Could not close the session. It may have already ended."));
+		}
+	}
+}
+
 class FilterSessionsAction extends Action2 {
 
 	constructor() {
@@ -380,6 +408,7 @@ registerAction2(OpenSessionAction);
 registerAction2(AddProjectAction);
 registerAction2(RemoveProjectAction);
 registerAction2(NewSessionAction);
+registerAction2(CloseSessionAction);
 registerAction2(FilterSessionsAction);
 
 class AgentSessionsContribution extends Disposable implements IWorkbenchContribution {
@@ -398,6 +427,7 @@ class AgentSessionsContribution extends Disposable implements IWorkbenchContribu
 		const treeView = instantiationService.createInstance(TreeView, VIEW_ID, viewName.value);
 		treeView.showRefreshAction = true;
 		const provider = instantiationService.createInstance(AgentSessionsTreeDataProvider, treeView, store);
+		this._register(provider);
 		treeView.dataProvider = provider;
 		treeView.dragAndDropController = provider;
 		sessionsProvider = provider;

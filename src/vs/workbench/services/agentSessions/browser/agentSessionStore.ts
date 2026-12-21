@@ -7,7 +7,7 @@ import { ProxyChannel } from '../../../../base/parts/ipc/common/ipc.js';
 import { basename, joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
-import { AGENT_SESSION_PROBE_CHANNEL, IAgySession, IAgentSessionProbeService, IOpencodeSession, parseWaitingSessions } from '../../../../platform/agentSessions/common/agentSessionProbe.js';
+import { AGENT_SESSION_PROBE_CHANNEL, IAgySession, IAgentSessionProbeService, IOpencodeSession, ISessionProcess, parseWaitingSessions } from '../../../../platform/agentSessions/common/agentSessionProbe.js';
 import { IFileService, IFileStat } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
@@ -59,6 +59,9 @@ export interface IAgentLiveSession {
 
 	/** What the session is waiting on the user for, while it waits. */
 	readonly waitingFor: string | undefined;
+
+	/** OS pid of the running process, when the agent's store exposes one. */
+	readonly pid?: number;
 }
 
 export interface IAgentTranscript {
@@ -109,6 +112,7 @@ interface IPiEntry {
 }
 
 interface IClaudeSessionRegistryEntry {
+	pid?: unknown;
 	sessionId?: string;
 	name?: string;
 	status?: string;
@@ -475,24 +479,25 @@ export class AgentSessionStore {
 
 	/** Live Antigravity sessions, keyed by id: open via process/presence lock or marked busy in SQLite. */
 	async getAgyLiveSessions(): Promise<Map<string, IAgentLiveSession>> {
-		const [sessions, running] = await Promise.all([this.readAgySessions(), this.readAgyLiveSessionIds()]);
-		const runningIds = new Set(running);
+		const [sessions, processes] = await Promise.all([this.readAgySessions(), this.readAgyLiveProcesses()]);
+		const pids = new Map(processes.map(process => [process.id, process.pid]));
 		const live = new Map<string, IAgentLiveSession>();
 		for (const session of sessions) {
-			if (runningIds.has(session.id) || session.busy) {
-				live.set(session.id, { name: session.title, status: session.busy ? 'busy' : 'idle', waitingFor: undefined });
+			const pid = pids.get(session.id);
+			if (pid !== undefined || session.busy) {
+				live.set(session.id, { name: session.title, status: session.busy ? 'busy' : 'idle', waitingFor: undefined, pid });
 			}
 		}
 		return live;
 	}
 
-	private readAgyLiveSessionIds(): Promise<readonly string[]> {
+	private readAgyLiveProcesses(): Promise<readonly ISessionProcess[]> {
 		const connection = this.remoteAgentService.getConnection();
 		if (!connection) {
-			return this.probeService.readAgyLiveSessionIds();
+			return this.probeService.readAgyLiveProcesses();
 		}
 		return connection.withChannel(AGENT_SESSION_PROBE_CHANNEL, channel =>
-			ProxyChannel.toService<IAgentSessionProbeService>(channel).readAgyLiveSessionIds());
+			ProxyChannel.toService<IAgentSessionProbeService>(channel).readAgyLiveProcesses());
 	}
 
 	private async scanOpencode(home: URI): Promise<IAgentSession[]> {
@@ -522,24 +527,25 @@ export class AgentSessionStore {
 
 	/** Live opencode sessions, keyed by id: the TUI process is running, and its store says whether a turn is. */
 	async getOpencodeLiveSessions(): Promise<Map<string, IAgentLiveSession>> {
-		const [sessions, running] = await Promise.all([this.readOpencodeSessions(), this.readOpencodeProcessSessionIds()]);
-		const runningIds = new Set(running);
+		const [sessions, processes] = await Promise.all([this.readOpencodeSessions(), this.readOpencodeProcesses()]);
+		const pids = new Map(processes.map(process => [process.id, process.pid]));
 		const live = new Map<string, IAgentLiveSession>();
 		for (const session of sessions) {
-			if (runningIds.has(session.id)) {
-				live.set(session.id, { name: session.title, status: session.busy ? 'busy' : 'idle', waitingFor: undefined });
+			const pid = pids.get(session.id);
+			if (pid !== undefined) {
+				live.set(session.id, { name: session.title, status: session.busy ? 'busy' : 'idle', waitingFor: undefined, pid });
 			}
 		}
 		return live;
 	}
 
-	private readOpencodeProcessSessionIds(): Promise<readonly string[]> {
+	private readOpencodeProcesses(): Promise<readonly ISessionProcess[]> {
 		const connection = this.remoteAgentService.getConnection();
 		if (!connection) {
-			return this.probeService.readOpencodeProcessSessionIds();
+			return this.probeService.readOpencodeProcesses();
 		}
 		return connection.withChannel(AGENT_SESSION_PROBE_CHANNEL, channel =>
-			ProxyChannel.toService<IAgentSessionProbeService>(channel).readOpencodeProcessSessionIds());
+			ProxyChannel.toService<IAgentSessionProbeService>(channel).readOpencodeProcesses());
 	}
 
 	private async scanAgent(root: URI, home: URI, agent: AgentKind, parse: TranscriptParser): Promise<{ sessions: IAgentSession[]; seen: Set<string> }> {
@@ -613,10 +619,13 @@ export class AgentSessionStore {
 				continue;
 			}
 			const waitingFor = typeof entry.waitingFor === 'string' && entry.waitingFor.trim() ? entry.waitingFor.trim() : undefined;
+			const filePid = Number(basename(file.resource, '.json'));
+			const pid = typeof entry.pid === 'number' ? entry.pid : filePid;
 			live.set(entry.sessionId, {
 				name: entry.name,
 				status: typeof entry.status === 'string' ? entry.status : 'idle',
 				waitingFor,
+				pid: Number.isInteger(pid) && pid > 0 ? pid : undefined,
 			});
 		}
 		// opencode and agy have no Claude-style registry; probe their stores and live processes
@@ -635,10 +644,25 @@ export class AgentSessionStore {
 					name: existing?.name,
 					status: 'waiting',
 					waitingFor: existing?.waitingFor ?? waitingSession.waitingFor,
+					pid: existing?.pid,
 				});
 			}
 		}
 		return live;
+	}
+
+	/** Ends the process hosting a live session, on the machine that owns its session store. */
+	async terminateSession(sessionId: string): Promise<boolean> {
+		const pid = (await this.getLiveSessions()).get(sessionId)?.pid;
+		if (pid === undefined) {
+			return false;
+		}
+		const connection = this.remoteAgentService.getConnection();
+		if (!connection) {
+			return this.probeService.terminateProcess(pid);
+		}
+		return connection.withChannel(AGENT_SESSION_PROBE_CHANNEL, channel =>
+			ProxyChannel.toService<IAgentSessionProbeService>(channel).terminateProcess(pid));
 	}
 
 	private saveCache(): void {

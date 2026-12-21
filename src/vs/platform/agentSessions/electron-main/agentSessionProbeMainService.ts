@@ -5,7 +5,7 @@
 
 import { execFile } from 'child_process';
 import { homedir } from 'os';
-import { AGY_QUERY, IAgySession, IAgentSessionProbeService, IOpencodeSession, OPENCODE_QUERY, mergeAgySessions, parseAgyPresenceLockOutput, parseAgyProcessSessionIds, parseAgySessions, parseOpencodeProcessSessionIds, parseOpencodeSessions } from '../common/agentSessionProbe.js';
+import { AGY_QUERY, IAgySession, IAgentSessionProbeService, IOpencodeSession, ISessionProcess, OPENCODE_QUERY, mergeAgySessions, parseAgyPresenceLocks, parseAgyProcesses, parseAgySessions, parseOpencodeProcesses, parseOpencodeSessions } from '../common/agentSessionProbe.js';
 
 const CACHE_TTL_MS = 10_000;
 // the sessions view polls live state, so a read must not outlive the poll interval
@@ -56,10 +56,10 @@ export class AgentSessionProbeMainService implements IAgentSessionProbeService {
 		return this.opencodeInFlight;
 	}
 
-	readOpencodeProcessSessionIds(): Promise<readonly string[]> {
+	readOpencodeProcesses(): Promise<readonly ISessionProcess[]> {
 		return new Promise(resolve => {
 			// shortcut: assumes a POSIX `ps`; Windows reports no live sessions
-			execFile('ps', ['-axww', '-o', 'command='], { timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER }, (error, stdout) => resolve(parseOpencodeProcessSessionIds(String(stdout))));
+			execFile('ps', ['-axww', '-o', 'pid=,command='], { timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER }, (error, stdout) => resolve(parseOpencodeProcesses(String(stdout))));
 		});
 	}
 
@@ -97,14 +97,33 @@ export class AgentSessionProbeMainService implements IAgentSessionProbeService {
 		return this.agyInFlight;
 	}
 
-	async readAgyLiveSessionIds(): Promise<readonly string[]> {
+	async readAgyLiveProcesses(): Promise<readonly ISessionProcess[]> {
 		const home = homedir();
-		const [processIds, cliLockIds, appLockIds] = await Promise.all([
-			execLines('ps', ['-axww', '-o', 'command='], parseAgyProcessSessionIds),
-			execLines('lsof', ['-Fn', '+d', `${home}/.gemini/antigravity-cli/presence`], parseAgyPresenceLockOutput),
-			execLines('lsof', ['-Fn', '+d', `${home}/.gemini/antigravity/presence`], parseAgyPresenceLockOutput),
+		const [processes, cliLocks, appLocks] = await Promise.all([
+			execLines('ps', ['-axww', '-o', 'pid=,command='], parseAgyProcesses),
+			execLines('lsof', ['-Fn', '+d', `${home}/.gemini/antigravity-cli/presence`], parseAgyPresenceLocks),
+			execLines('lsof', ['-Fn', '+d', `${home}/.gemini/antigravity/presence`], parseAgyPresenceLocks),
 		]);
-		return [...new Set([...processIds, ...cliLockIds, ...appLockIds])];
+		const byId = new Map<string, ISessionProcess>();
+		for (const process of [...processes, ...cliLocks, ...appLocks]) {
+			if (!byId.has(process.id)) {
+				byId.set(process.id, process);
+			}
+		}
+		return [...byId.values()];
+	}
+
+	async terminateProcess(pid: number): Promise<boolean> {
+		if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) {
+			return false;
+		}
+		try {
+			process.kill(pid, 'SIGTERM');
+			return true;
+		} catch (error) {
+			// ESRCH: the process already exited
+			return (error as NodeJS.ErrnoException).code === 'ESRCH';
+		}
 	}
 
 	private async readAgy(): Promise<IAgySession[]> {
@@ -124,7 +143,7 @@ export class AgentSessionProbeMainService implements IAgentSessionProbeService {
 	}
 }
 
-function execLines(file: string, args: readonly string[], parse: (stdout: string) => string[]): Promise<string[]> {
+function execLines<T>(file: string, args: readonly string[], parse: (stdout: string) => T[]): Promise<T[]> {
 	return new Promise(resolve => {
 		execFile(file, args, { timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER }, (_error, stdout) => resolve(parse(String(stdout))));
 	});

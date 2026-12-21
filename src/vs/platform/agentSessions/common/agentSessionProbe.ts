@@ -35,10 +35,10 @@ export interface IAgentSessionProbeService {
 	readOpencodeSessions(): Promise<readonly IOpencodeSession[]>;
 
 	/**
-	 * Session ids of opencode TUIs running on the window's machine, read from
-	 * the process list. Empty where listing processes is unavailable.
+	 * opencode TUIs running on the window's machine, read from the process
+	 * list. Empty where listing processes is unavailable.
 	 */
-	readOpencodeProcessSessionIds(): Promise<readonly string[]>;
+	readOpencodeProcesses(): Promise<readonly ISessionProcess[]>;
 
 	/**
 	 * Top-level Antigravity sessions read from its SQLite summary database.
@@ -47,10 +47,16 @@ export interface IAgentSessionProbeService {
 	readAgySessions(): Promise<readonly IAgySession[]>;
 
 	/**
-	 * Session ids of live Antigravity conversations on the window's machine,
-	 * combined from the process list and open presence lock files.
+	 * Live Antigravity conversations on the window's machine, combined from
+	 * the process list and open presence lock files.
 	 */
-	readAgyLiveSessionIds(): Promise<readonly string[]>;
+	readAgyLiveProcesses(): Promise<readonly ISessionProcess[]>;
+
+	/**
+	 * Sends SIGTERM to a process on the machine this service runs on, returning
+	 * whether the process was signalled or already gone.
+	 */
+	terminateProcess(pid: number): Promise<boolean>;
 }
 
 export interface IAgySession {
@@ -88,6 +94,14 @@ export interface IOpencodeSession {
 
 	/** Whether opencode's last recorded transition started a turn that has not finished. */
 	readonly busy: boolean;
+}
+
+/** A running agent process: the session id its command line carries and its OS pid. */
+export interface ISessionProcess {
+
+	readonly id: string;
+
+	readonly pid: number;
 }
 
 export interface IClaudeWaitingSession {
@@ -158,22 +172,41 @@ export function parseOpencodeSessions(rows: unknown): IOpencodeSession[] {
 	return sessions;
 }
 
-/**
- * Session ids of opencode TUIs found in `ps` output: a TUI is launched as
- * `opencode --session <id>`, so the id lives in the process command line.
- */
-export function parseOpencodeProcessSessionIds(processList: string): string[] {
-	const ids = new Set<string>();
+interface IProcessListEntry {
+	readonly pid: number;
+	readonly command: string;
+}
+
+/** Rows of `ps -axww -o pid=,command=` output. */
+function parseProcessList(processList: string): IProcessListEntry[] {
+	const entries: IProcessListEntry[] = [];
 	for (const line of processList.split('\n')) {
-		if (!/(?:^|[\s/])opencode(?:\.exe)?\s/.test(line)) {
-			continue;
-		}
-		const match = /--session[=\s]+(ses_[A-Za-z0-9]+)/.exec(line);
+		const match = /^\s*(\d+)\s+(.*)$/.exec(line);
 		if (match) {
-			ids.add(match[1]);
+			entries.push({ pid: Number(match[1]), command: match[2] });
 		}
 	}
-	return [...ids];
+	return entries;
+}
+
+/**
+ * opencode TUIs found in `ps -axww -o pid=,command=` output: a TUI is launched
+ * as `opencode --session <id>`, so the id lives in the process command line.
+ */
+export function parseOpencodeProcesses(processList: string): ISessionProcess[] {
+	const sessions: ISessionProcess[] = [];
+	const seen = new Set<string>();
+	for (const { pid, command } of parseProcessList(processList)) {
+		if (!/(?:^|[\s/])opencode(?:\.exe)?\s/.test(command)) {
+			continue;
+		}
+		const match = /--session[=\s]+(ses_[A-Za-z0-9]+)/.exec(command);
+		if (match && !seen.has(match[1])) {
+			seen.add(match[1]);
+			sessions.push({ id: match[1], pid });
+		}
+	}
+	return sessions;
 }
 
 interface IRawAgySession {
@@ -304,34 +337,45 @@ export function mergeAgySessions(groups: readonly (readonly IAgySession[])[]): I
 }
 
 /**
- * Session ids of Antigravity CLI processes found in `ps` output: a resumed CLI
- * carries `--conversation`, `--resume`, or `-r` with the conversation id.
+ * Antigravity CLI processes found in `ps -axww -o pid=,command=` output: a
+ * resumed CLI carries `--conversation`, `--resume`, or `-r` with the conversation id.
  */
-export function parseAgyProcessSessionIds(processList: string): string[] {
-	const ids = new Set<string>();
-	for (const line of processList.split('\n')) {
-		if (!/^\s*(?:\S*[/\\])?agy(?:\.exe)?\s/.test(line)) {
+export function parseAgyProcesses(processList: string): ISessionProcess[] {
+	const sessions: ISessionProcess[] = [];
+	const seen = new Set<string>();
+	for (const { pid, command } of parseProcessList(processList)) {
+		if (!/^\s*(?:\S*[/\\])?agy(?:\.exe)?\s/.test(command)) {
 			continue;
 		}
-		const match = /(?:--conversation|--resume|(?:^|\s)-r)[=\s]+([A-Za-z0-9_-]+)/.exec(line);
-		if (match) {
-			ids.add(match[1]);
+		const match = /(?:--conversation|--resume|(?:^|\s)-r)[=\s]+([A-Za-z0-9_-]+)/.exec(command);
+		if (match && !seen.has(match[1])) {
+			seen.add(match[1]);
+			sessions.push({ id: match[1], pid });
 		}
 	}
-	return [...ids];
+	return sessions;
 }
 
 /**
- * Session ids of live Antigravity conversations extracted from `lsof -Fn +d <presenceDir>`
- * output, matching open `<conversationId>.lock` files.
+ * Live Antigravity conversations extracted from `lsof -Fn +d <presenceDir>`
+ * output, matching open `<conversationId>.lock` files to the process holding them.
  */
-export function parseAgyPresenceLockOutput(lsofOutput: string): string[] {
-	const ids = new Set<string>();
-	for (const line of lsofOutput.split('\n')) {
-		const match = /^n.*[/\\]([A-Za-z0-9_-]+)\.lock$/.exec(line.trim());
-		if (match) {
-			ids.add(match[1]);
+export function parseAgyPresenceLocks(lsofOutput: string): ISessionProcess[] {
+	const sessions: ISessionProcess[] = [];
+	const seen = new Set<string>();
+	let pid: number | undefined;
+	for (const rawLine of lsofOutput.split('\n')) {
+		const line = rawLine.trim();
+		const pidMatch = /^p(\d+)$/.exec(line);
+		if (pidMatch) {
+			pid = Number(pidMatch[1]);
+			continue;
+		}
+		const match = /^n.*[/\\]([A-Za-z0-9_-]+)\.lock$/.exec(line);
+		if (match && pid !== undefined && !seen.has(match[1])) {
+			seen.add(match[1]);
+			sessions.push({ id: match[1], pid });
 		}
 	}
-	return [...ids];
+	return sessions;
 }

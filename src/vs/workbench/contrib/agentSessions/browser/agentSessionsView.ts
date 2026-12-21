@@ -3,16 +3,18 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { VSDataTransfer } from '../../../../base/common/dataTransfer.js';
 import { fromNow } from '../../../../base/common/date.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
+import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { FileAccess } from '../../../../base/common/network.js';
 import { basename, dirname, isEqual, isEqualOrParent, joinPath, resolvePath } from '../../../../base/common/resources.js';
 import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
-import { IFileService } from '../../../../platform/files/common/files.js';
+import { IFileService, IFileStat } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { TreeView } from '../../../browser/parts/views/treeView.js';
@@ -26,6 +28,7 @@ const MOUNT_WORKSPACE_COMMAND_ID = 'agentSessions.mountWorkspaceUri';
 
 export const PROJECT_HANDLE_PREFIX = 'repo:';
 export const WORKTREE_HANDLE_PREFIX = 'worktree:';
+export const SESSION_HANDLE_PREFIX = 'session:';
 
 const PROJECTS_KEY = 'agentSessions.projects';
 const RECENT_SESSION_COUNT = 3;
@@ -73,7 +76,7 @@ function worktreeRank(worktree: IWorktreeGroup): number {
 	return isMainWorktree(worktree) ? 0 : 1;
 }
 
-export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider, ITreeViewDragAndDropController {
+export class AgentSessionsTreeDataProvider extends Disposable implements ITreeViewDataProvider, ITreeViewDragAndDropController {
 
 	readonly dragMimeTypes = [PROJECT_DRAG_MIME];
 	readonly dropMimeTypes = [PROJECT_DRAG_MIME];
@@ -81,6 +84,15 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider, ITr
 	private filter = '';
 	// Map insertion order is the display order: new projects go to the bottom and rows can be dragged to reorder.
 	private readonly projects = new Map<string, IProject>();
+	private readonly refreshScheduler = new RunOnceScheduler(() => {
+		if (this.treeView.visible) {
+			this.treeView.refresh();
+		}
+	}, 500);
+	private readonly watchers = new DisposableStore();
+	private watchedRoots = '';
+	private watchedWorktrees: URI[] = [];
+	private sessionsByHandle = new Map<string, IAgentSession>();
 
 	constructor(
 		private readonly treeView: TreeView,
@@ -90,7 +102,19 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider, ITr
 		@IStorageService private readonly storageService: IStorageService,
 		@IPathService private readonly pathService: IPathService,
 	) {
+		super();
+		this._register(this.refreshScheduler);
+		this._register(this.fileService.onDidFilesChange(event => {
+			if (this.watchedWorktrees.some(dir => event.affects(dir))) {
+				this.refreshScheduler.schedule();
+			}
+		}));
 		this.loadProjects();
+	}
+
+	override dispose(): void {
+		this.watchers.dispose();
+		super.dispose();
 	}
 
 	get filterText(): string {
@@ -212,6 +236,7 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider, ITr
 
 		const home = await this.pathService.userHome();
 		const projects = this.visibleProjects(home);
+		this.updateWatchers(projects);
 		if (!projects.length) {
 			this.treeView.message = localize('agentSessions.noProjects', "No projects yet. Add a project to see its sessions.");
 			return [];
@@ -222,9 +247,10 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider, ITr
 			const [sessions, live] = await Promise.all([this.store.scan(), this.store.getLiveSessions()]);
 			const matching = this.filter ? sessions.filter(session => session.title.toLowerCase().includes(this.filter.toLowerCase())) : sessions;
 			const { nodes, sessionCount } = await this.buildTree(matching, live, projects);
+			const hasWorktrees = nodes.some(node => (node.children?.length ?? 0) > 0);
 			this.treeView.message = this.filter && !matching.length
 				? localize('agentSessions.noMatches', "No sessions match the filter.")
-				: !sessionCount ? localize('agentSessions.empty', "No agent sessions found in the added projects.") : undefined;
+				: !sessionCount && !hasWorktrees ? localize('agentSessions.empty', "No agent sessions found in the added projects.") : undefined;
 			return nodes;
 		} catch (error) {
 			this.logService.error('[agentSessions] failed to scan sessions', error);
@@ -236,7 +262,18 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider, ITr
 	private async buildTree(sessions: readonly IAgentSession[], live: Map<string, IAgentLiveSession>, projects: readonly IProject[]): Promise<{ nodes: ITreeItem[]; sessionCount: number }> {
 		const locations = new Map<string, Promise<IWorktreeLocation>>();
 		const groups = new Map<string, { project: IProject; worktrees: Map<string, IWorktreeGroup> }>();
+		this.sessionsByHandle = new Map();
 		let sessionCount = 0;
+
+		// Seed every project with the worktrees on disk, so a worktree shows up before its first session.
+		const listed = await Promise.all(projects.map(project => this.listWorktrees(project.root)));
+		projects.forEach((project, index) => {
+			const worktrees = new Map<string, IWorktreeGroup>();
+			for (const { repoRoot, worktreeRoot, branch } of listed[index]) {
+				worktrees.set(worktreeRoot.toString(), { root: worktreeRoot, repoRoot, branch, sessions: [] });
+			}
+			groups.set(project.root.toString(), { project, worktrees });
+		});
 
 		for (const session of sessions) {
 			const key = session.cwd.toString();
@@ -251,6 +288,7 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider, ITr
 				continue;
 			}
 			sessionCount++;
+			this.sessionsByHandle.set(`${SESSION_HANDLE_PREFIX}${session.uri.toString()}`, session);
 
 			let group = groups.get(project.root.toString());
 			if (!group) {
@@ -272,12 +310,12 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider, ITr
 			}
 		}
 
-		const visible = this.filter ? projects.filter(project => groups.has(project.root.toString())) : projects;
+		const projectWorktrees = (project: IProject): IWorktreeGroup[] => [...(groups.get(project.root.toString())?.worktrees.values() ?? [])];
+		const visible = this.filter ? projects.filter(project => projectWorktrees(project).some(worktree => worktree.sessions.length > 0)) : projects;
 		const nodes = visible.map(project => {
-			const group = groups.get(project.root.toString());
-			const worktrees = group
-				? [...group.worktrees.values()].sort((a, b) => worktreeRank(a) - worktreeRank(b) || basename(a.root).localeCompare(basename(b.root)) || a.root.path.localeCompare(b.root.path))
-				: [];
+			const worktrees = projectWorktrees(project)
+				.filter(worktree => !this.filter || worktree.sessions.length > 0)
+				.sort((a, b) => worktreeRank(a) - worktreeRank(b) || basename(a.root).localeCompare(basename(b.root)) || a.root.path.localeCompare(b.root.path));
 			return {
 				handle: `${PROJECT_HANDLE_PREFIX}${project.root.toString()}`,
 				label: { label: basename(project.root) },
@@ -298,7 +336,7 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider, ITr
 			// The branch names the row; the project row above already names the folder.
 			label: { label: worktree.branch ?? basename(worktree.root) },
 			tooltip: worktree.root.path,
-			collapsibleState: TreeItemCollapsibleState.Collapsed,
+			collapsibleState: worktree.sessions.length ? TreeItemCollapsibleState.Collapsed : TreeItemCollapsibleState.None,
 			themeIcon: { id: (isMainWorktree(worktree) ? Codicon.home : Codicon.worktree).id, color: { id: PROJECT_COLORS[project.color] } },
 			contextValue: 'agentSessionWorktree',
 			command: {
@@ -343,13 +381,13 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider, ITr
 		}
 
 		return {
-			handle: `session:${session.uri.toString()}`,
+			handle: `${SESSION_HANDLE_PREFIX}${session.uri.toString()}`,
 			label: { label: session.title },
 			description: this.describeLiveState(state) ?? fromNow(session.lastUpdated, true),
 			tooltip,
 			collapsibleState: TreeItemCollapsibleState.None,
 			...this.agentIcon(session.agent, state),
-			contextValue: 'agentSession',
+			contextValue: state?.pid === undefined ? 'agentSession' : 'agentSessionRunning',
 			command: {
 				id: OPEN_SESSION_COMMAND_ID,
 				title: localize('agentSessions.openSession', "Open Session"),
@@ -393,6 +431,77 @@ export class AgentSessionsTreeDataProvider implements ITreeViewDataProvider, ITr
 			default:
 				return undefined;
 		}
+	}
+
+	/** Closes the process hosting the session behind `handle`, returning whether it was signalled. */
+	async closeSession(handle: string): Promise<boolean> {
+		const session = this.sessionsByHandle.get(handle);
+		if (!session) {
+			return false;
+		}
+		const closed = await this.store.terminateSession(session.id);
+		this.refreshScheduler.schedule();
+		return closed;
+	}
+
+	private updateWatchers(projects: readonly IProject[]): void {
+		const roots = projects.map(project => project.root.toString()).sort().join('\n');
+		if (roots === this.watchedRoots) {
+			return;
+		}
+		this.watchedRoots = roots;
+		this.watchers.clear();
+		this.watchedWorktrees = [];
+		const onEvent = () => this.refreshScheduler.schedule();
+		for (const project of projects) {
+			const gitDir = joinPath(project.root, '.git');
+			// Branch switches and git init/removal change direct children of .git (HEAD, worktrees).
+			this.watch(gitDir, onEvent);
+			// Adding, removing or switching a linked worktree touches its files under worktrees/<name>.
+			const worktreesDir = joinPath(gitDir, 'worktrees');
+			this.watchedWorktrees.push(worktreesDir);
+			this.watchers.add(this.fileService.watch(worktreesDir, { recursive: true, excludes: [] }));
+		}
+	}
+
+	private watch(resource: URI, onEvent: () => void): void {
+		const watcher = this.fileService.createWatcher(resource, { recursive: false, excludes: [] });
+		this.watchers.add(watcher);
+		this.watchers.add(watcher.onDidChange(onEvent));
+	}
+
+	/** Every worktree of the project's repository, read from git's metadata files so remote windows work too. */
+	private async listWorktrees(projectRoot: URI): Promise<IWorktreeLocation[]> {
+		const main = await this.resolveLocation(projectRoot);
+		if (!await this.fileService.exists(joinPath(main.worktreeRoot, '.git'))) {
+			return [];
+		}
+		const worktrees: IWorktreeLocation[] = [main];
+		// Linked worktrees keep their metadata under <common git dir>/worktrees/<name>.
+		const worktreesDir = joinPath(main.repoRoot, '.git', 'worktrees');
+		let entries: IFileStat[];
+		try {
+			entries = (await this.fileService.resolve(worktreesDir)).children ?? [];
+		} catch (error) {
+			this.logService.trace('[agentSessions] no linked worktrees', worktreesDir, error);
+			return worktrees;
+		}
+		for (const entry of entries) {
+			if (!entry.isDirectory) {
+				continue;
+			}
+			try {
+				const gitdir = resolvePath(entry.resource, (await this.fileService.readFile(joinPath(entry.resource, 'gitdir'))).value.toString().trim());
+				const worktreeRoot = dirname(gitdir);
+				if (!await this.fileService.exists(worktreeRoot)) {
+					continue; // stale entry git has not pruned yet
+				}
+				worktrees.push({ repoRoot: main.repoRoot, worktreeRoot, branch: await this.readBranch(entry.resource) });
+			} catch (error) {
+				this.logService.trace('[agentSessions] unable to read linked worktree', entry.resource, error);
+			}
+		}
+		return worktrees;
 	}
 
 	private async resolveLocation(cwd: URI): Promise<IWorktreeLocation> {
