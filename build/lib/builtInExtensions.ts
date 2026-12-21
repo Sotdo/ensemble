@@ -89,7 +89,7 @@ function getExtensionDownloadStream(extension: IExtensionDefinition) {
 			return Readable.from([]);
 		}
 		input = ext.fromGithub(extension, { asset });
-	} else if (productjson.extensionsGallery?.serviceUrl) {
+	} else if (productjson.extensionsGallery?.serviceUrl && productjson.extensionsGallery.serviceUrl.includes('visualstudio.com')) {
 		input = ext.fromMarketplace(productjson.extensionsGallery.serviceUrl, extension);
 	} else {
 		input = ext.fromGithub(extension);
@@ -130,7 +130,7 @@ export function getExtensionStream(extension: IExtensionDefinition) {
 
 function syncMarketplaceExtension(extension: IExtensionDefinition): Stream {
 	const galleryServiceUrl = productjson.extensionsGallery?.serviceUrl;
-	const source = ansiColors.blue(galleryServiceUrl ? '[marketplace]' : '[github]');
+	const source = ansiColors.blue(galleryServiceUrl && galleryServiceUrl.includes('visualstudio.com') ? '[marketplace]' : '[github]');
 	if (isUpToDate(extension)) {
 		log(source, `${extension.name}@${extension.version}`, ansiColors.green('✔︎'));
 		return Readable.from([]);

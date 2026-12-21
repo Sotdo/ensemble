@@ -21,12 +21,14 @@ env:
 jobs:
   build-macos:
     name: macOS (${{ matrix.arch }})
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: arm64
-            os: macos-14
+            os: macos-15
           - arch: x64
             os: macos-15-intel
     runs-on: ${{ matrix.os }}
@@ -58,7 +60,7 @@ jobs:
         run: |
           APP="../VSCode-darwin-${{ matrix.arch }}/Ensemble.app"
           test -d "$APP"
-          test -d "$APP/Contents/Resources/app/extensions/ensemble-remote-ssh"
+          test -d "$APP/Contents/Resources/app/extensions/Sotdo.ensemble-remote-ssh"
           test -f "$APP/Contents/Resources/app/out/vs/workbench/contrib/agentSessions/browser/media/agy-done-dark.svg"
 
       - name: Ad-hoc sign and package
@@ -85,6 +87,8 @@ jobs:
   build-linux:
     name: Linux (x64 + remote server)
     runs-on: ubuntu-24.04
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Resolve release tag
         id: meta
@@ -140,6 +144,8 @@ jobs:
   build-windows:
     name: Windows (x64)
     runs-on: windows-2022
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     defaults:
       run:
         shell: pwsh

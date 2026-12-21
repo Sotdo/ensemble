@@ -85,6 +85,23 @@
 				},
 				"publisherDisplayName": "Microsoft"
 			}
+		},
+		{
+			"name": "Sotdo.ensemble-remote-ssh",
+			"version": "0.1.0",
+			"sha256": "0a4cefcd7c99772377e19e721da1ab8097e14299e37fb5f75c3c41d9f4597413",
+			"repo": "https://github.com/Sotdo/ensemble-remote-ssh",
+			"clientOnly": true,
+			"metadata": {
+				"id": "Sotdo.ensemble-remote-ssh",
+				"publisherId": {
+					"publisherId": "Sotdo",
+					"publisherName": "Sotdo",
+					"displayName": "Sotdo",
+					"flags": "verified"
+				},
+				"publisherDisplayName": "Sotdo"
+			}
 		}
 	],
 	"defaultChatAgent": {
@@ -368,6 +385,10 @@
 		"ms-vscode.vscode-chat-customizations-evaluations": [
 			"chatSessionCustomizationProvider",
 			"contribEditorContentMenu"
+		],
+		"Sotdo.ensemble-remote-ssh": [
+			"resolvers",
+			"tunnels"
 		]
 	}
 }
