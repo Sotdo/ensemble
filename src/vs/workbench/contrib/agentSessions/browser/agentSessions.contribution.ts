@@ -33,7 +33,7 @@ import { ACTIVE_GROUP } from '../../../services/editor/common/editorService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { IPathService } from '../../../services/path/common/pathService.js';
 import { ISCMService, ISCMViewService } from '../../scm/common/scm.js';
-import { ITerminalService } from '../../terminal/browser/terminal.js';
+import { ITerminalInstance, ITerminalService } from '../../terminal/browser/terminal.js';
 import { AgentSessionsTreeDataProvider, PROJECT_HANDLE_PREFIX, SESSION_HANDLE_PREFIX, WORKTREE_HANDLE_PREFIX } from './agentSessionsView.js';
 
 const CONTAINER_ID = 'workbench.view.agentSessions';
@@ -175,6 +175,8 @@ class MountWorkspaceUriAction extends Action2 {
 
 class OpenSessionAction extends Action2 {
 
+	private readonly _openTerminals = new Map<string, ITerminalInstance>();
+
 	constructor() {
 		super({
 			id: 'agentSessions.openSession',
@@ -209,7 +211,15 @@ class OpenSessionAction extends Action2 {
 		}
 
 		try {
+			const key = session.uri.toString();
+			const existing = this._openTerminals.get(key);
+			if (existing && terminalService.instances.includes(existing)) {
+				await terminalService.focusInstance(existing);
+				return;
+			}
 			const terminal = await terminalService.createTerminal({ cwd: session.cwd, config: { name: session.title }, location: { viewColumn: ACTIVE_GROUP } });
+			this._openTerminals.set(key, terminal);
+			terminal.onDisposed(() => this._openTerminals.delete(key));
 			// Terminal editor opens are serialized behind earlier restores, so reveal this one explicitly.
 			await terminalService.focusInstance(terminal);
 			// Wait for the shell prompt before typing: startup can swallow the newline and drop the command.
